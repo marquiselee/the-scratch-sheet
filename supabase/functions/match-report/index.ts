@@ -146,11 +146,12 @@ async function writeSeason(body: any, uid: string, asUser: any, KEY: string, url
   const teamId = String(body.teamId || ""), seasonId = String(body.seasonId || ""), force = !!body.force, facts = body.facts || {};
   if (!/^[0-9a-f-]{36}$/i.test(teamId) || !/^[A-Za-z0-9_-]{1,64}$/.test(seasonId)) return json({ error: "Bad season." }, 400);
   // row-level security decides what the caller can see; the latest lock must match what the app sent
-  const { data: rows, error: me } = await asUser.from("matches").select("id,sid:data->>seasonId,locked:data->>locked,lockedAt:data->>lockedAt").eq("team_id", teamId);
+  const { data: rows, error: me } = await asUser.from("matches").select("id,sid:data->>seasonId,locked:data->>locked,lockedAt:data->>lockedAt,cancelled:data->>cancelled,cancelledAt:data->>cancelledAt").eq("team_id", teamId);
   if (me) return json({ error: "Couldn't read the matches." }, 500);
-  const locked = (rows || []).filter((r: any) => r.sid === seasonId && r.locked === "true" && Number(r.lockedAt));
+  // season events: locked matches and cancelled ones
+  const locked = (rows || []).filter((r: any) => r.sid === seasonId).map((r: any) => ({ ...r, stamp: r.locked === "true" && Number(r.lockedAt) ? Number(r.lockedAt) : r.cancelled === "true" && Number(r.cancelledAt) ? Number(r.cancelledAt) : 0 })).filter((r: any) => r.stamp);
   if (!locked.length) return json({ error: "Lock a match first." }, 409);
-  const asOf = Math.max(...locked.map((r: any) => Number(r.lockedAt)));
+  const asOf = Math.max(...locked.map((r: any) => r.stamp));
   if (Number(facts.asOf) !== asOf || Number(facts.lockedMatches) !== locked.length) return json({ error: "The season changed. Reopen the Stats tab." }, 409);
 
   const admin = createClient(url, service, { auth: { persistSession: false } });
@@ -208,16 +209,16 @@ async function writePreview(body: any, uid: string, asUser: any, KEY: string, ur
   const { data: mt } = await asUser.from("matches").select("id,team_id,data").eq("id", matchId).maybeSingle();
   if (!mt) return json({ error: "Match not found." }, 404);
   const md = mt.data || {};
-  if (md.locked || md.forfeit || (md.games || []).some((g: any) => g && g.result)) return json({ error: "This match has started; previews are for upcoming matches." }, 409);
-  const { data: rows } = await asUser.from("matches").select("sid:data->>seasonId,locked:data->>locked,lockedAt:data->>lockedAt").eq("team_id", mt.team_id);
-  const locks = (rows || []).filter((r: any) => r.sid === md.seasonId && r.locked === "true" && Number(r.lockedAt)).map((r: any) => Number(r.lockedAt));
+  if (md.locked || md.forfeit || md.official || (md.games || []).some((g: any) => g && g.result)) return json({ error: "This match has started; previews are for upcoming matches." }, 409);
+  const { data: rows } = await asUser.from("matches").select("sid:data->>seasonId,locked:data->>locked,lockedAt:data->>lockedAt,cancelled:data->>cancelled,cancelledAt:data->>cancelledAt").eq("team_id", mt.team_id);
+  const locks = (rows || []).filter((r: any) => r.sid === md.seasonId).map((r: any) => r.locked === "true" && Number(r.lockedAt) ? Number(r.lockedAt) : r.cancelled === "true" && Number(r.cancelledAt) ? Number(r.cancelledAt) : 0).filter(Boolean);
   const asOf = locks.length ? Math.max(...locks) : 0;
   const opponent = String(md.opponent || "");
   if (Number(facts.asOf) !== asOf || String(facts.match?.opponent ?? "") !== opponent) return json({ error: "The season changed. Reopen the match." }, 409);
 
   const admin = createClient(url, service, { auth: { persistSession: false } });
   const { data: prev } = await admin.from("match_previews").select("*").eq("match_id", matchId).maybeSingle();
-  const current = prev && Number(prev.as_of) >= asOf && (prev.data?.opponent || "") === opponent;
+  const current = prev && Number(prev.as_of) >= asOf && (prev.data?.opponent || "") === opponent && !!prev.data?.cancelled === !!md.cancelled;
   if (current && !force) return json({ preview: prev });
   const [{ data: who }, { data: tm }] = await Promise.all([
     admin.from("admins").select("role,league_id").eq("user_id", uid).maybeSingle(),
@@ -255,12 +256,256 @@ async function writePreview(body: any, uid: string, asUser: any, KEY: string, ur
   const out = await res.json();
   const txt = (out.content || []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("").replace(/```(?:json)?/gi, "");
   let ai: any; try { ai = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)); } catch { console.error("unparsed preview", out.stop_reason, txt.slice(0, 1500)); return json({ error: `Claude's reply wasn't readable (stop: ${out.stop_reason}).` }, 502); }
-  const data = { headline: str(ai.headline, 60).replace(/[.!]+$/, ""), summary: str(ai.summary, 600), voice: voice.name, opponent };
+  const data = { headline: str(ai.headline, 60).replace(/[.!]+$/, ""), summary: str(ai.summary, 600), voice: voice.name, opponent, ...(md.cancelled ? { cancelled: true } : {}) };
   if (!data.summary) return json({ error: "Claude's reply was missing the preview." }, 502);
   const rec = { match_id: matchId, team_id: mt.team_id, as_of: asOf, data, model: MODEL, gen_count: current ? (prev.gen_count || 0) + 1 : 1, updated_at: new Date().toISOString() };
   const { error: we } = await admin.from("match_previews").upsert(rec);
   if (we) { console.error("save preview", we); return json({ error: /match_previews/.test(we.message || "") ? "The database is missing update 016." : "Couldn't save the preview." }, 500); }
   return json({ preview: rec });
+}
+
+// ---------- LeagueApps schedule sync (public schedule feed; no LeagueApps login) ----------
+// A league admin saves the league's LeagueApps schedule link. "la_sync" reads the public feed, matches teams and
+// games to the app, and either returns a summary (apply: false) or applies it as one undoable batch.
+// "la_cron" runs it for every league with daily updates on (called once a day by the database scheduler).
+// Rules: never duplicate or overwrite. New games are added; missing details, scores and cancellations are filled in;
+// a moved game or a score that differs from the app's is flagged for a league admin (Update / Ignore).
+type LaSide = { id: string; name: string; score: number | null; winner: boolean };
+type LaGame = { id: string; date: string; time: string; type: string; playoff: boolean; status: "played" | "cancelled" | "forfeit" | "scheduled";
+  away: LaSide | null; home: LaSide | null; table: string; note: string };
+const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const unent = (s: string) => s.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#39;|&apos;|&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;|&#160;/g, " ").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/\s+/g, " ").trim();
+const pick = (html: string, re: RegExp) => { const m = html.match(re); return m ? unent(m[1]) : ""; };
+function to24(t: string) {
+  const m = t.match(/(\d{1,2}):(\d{2})\s*([AP])M/i); if (!m) return "";
+  let h = Number(m[1]) % 12; if (/p/i.test(m[3])) h += 12;
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
+}
+function laSide(chunk: string): LaSide | null {
+  const a = chunk.match(/href="[^"]*\/teams\/(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/); if (!a) return null;
+  const sc = pick(chunk, /<strong class="score">([\s\S]*?)<\/strong>/);
+  return { id: a[1], name: unent(a[2]), score: /^\d+$/.test(sc) ? Number(sc) : null, winner: /class="[^"]*\bwinner\b/.test(chunk) };
+}
+function parseLeagueApps(html: string): LaGame[] {
+  const out: LaGame[] = [];
+  // weeks carry the year ("Week 1 Thu, Oct 8 - Thu, Oct 8 2026"); games carry "Thu, Oct 8"
+  const weeks = html.split(/<h4 class="schedule-week"/).slice(1);
+  for (const wk of weeks) {
+    const head = unent(wk.slice(0, wk.indexOf("</h4>")));
+    const yEnd = Number((head.match(/(\d{4})\s*$/) || [])[1]) || new Date().getFullYear();
+    const mEnd = MONTHS[((head.match(/-\s*\w+,\s*([A-Za-z]{3})/) || [])[1] || "").toLowerCase()] || 12;
+    for (const g of wk.split(/<li id="game-/).slice(1)) {
+      const id = (g.match(/^(\d+)/) || [])[1]; if (!id) continue;
+      const dm = pick(g, /<span class="date">([\s\S]*?)<\/span>/).match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})/);
+      if (!dm) continue;   // unscheduled: no date yet
+      const mo = MONTHS[dm[1].toLowerCase()]; if (!mo) continue;
+      const yr = mo > mEnd ? yEnd - 1 : yEnd;
+      const type = pick(g, /<span class="schedule-tag game-type">([\s\S]*?)<\/span>/);
+      const title = (g.match(/<h3 class="event-title">([\s\S]*?)<\/h3>/) || [])[1] || "";
+      const sides = title.split(/<span class="team-score/).slice(1).map(c => laSide("<span class=\"team-score" + c));
+      let away: LaSide | null = null, home: LaSide | null = null;
+      if (sides.length >= 2) { [away, home] = sides; }
+      else {
+        // playoff placeholder: "TBD at <a>Team</a>" or "<a>Team</a> at TBD"
+        const parts = title.split(/\bat\b/);
+        const side = (s: string) => /\/teams\//.test(s) ? laSide(s) : null;
+        away = side(parts[0] || ""); home = side(parts.slice(1).join("at"));
+      }
+      if (!away && !home) continue;   // not a game between teams (an event)
+      const st = pick(g, /<em class="game-meta">([\s\S]*?)<\/em>/).toLowerCase();
+      const status = /cancel/.test(st) ? "cancelled" : /forfeit/.test(st) ? "forfeit" : /played/.test(st) ? "played" : "scheduled";
+      const loc = pick(g, /<p class="event-details">[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/);
+      out.push({ id, date: `${yr}-${String(mo).padStart(2, "0")}-${String(dm[2]).padStart(2, "0")}`, time: to24(pick(g, /<span class="time">([\s\S]*?)<\/span>/)),
+        type, playoff: !!type && !/regular|practice|scrimmage|friendly/i.test(type), status, away, home,
+        table: (loc.match(/\(([^)]*table[^)]*)\)/i) || [])[1]?.trim() || "", note: pick(g, /<span class="game-note-full">([\s\S]*?)<\/span>/) });
+    }
+  }
+  return out;
+}
+function laLink(input: string): { site: string; program: string } | null {
+  const s = String(input || "").trim();
+  const m = s.match(/(?:https?:\/\/)?([a-z0-9-]+)\.leagueapps\.com\/(?:app\/)?(?:leagues|programs|events|tournaments|camps|clubteams)\/(\d+)/i);
+  if (m) return { site: m[1].toLowerCase(), program: m[2] };
+  return null;
+}
+async function fetchLeagueApps(site: string, program: string) {
+  if (!/^[a-z0-9-]{1,63}$/.test(site) || !/^\d{1,12}$/.test(program)) throw new Error("That isn't a LeagueApps league link.");
+  const res = await fetch(`https://${site}.leagueapps.com/ajax/loadSchedule?origin=site&scope=program&publishedOnly=0&itemType=games_events&programId=${program}`,
+    { headers: { "user-agent": "TheScratchSheet/1.0 (league schedule sync)" }, redirect: "follow" });
+  if (!res.ok) throw new Error(`LeagueApps answered ${res.status}.`);
+  const html = await res.text();
+  const games = parseLeagueApps(html);
+  if (!games.length) throw new Error(/sign in/i.test(html) ? "LeagueApps wants a sign-in for this schedule now." : "No games found at that LeagueApps link. Check the link, or LeagueApps may have changed its page.");
+  return games;
+}
+
+// --- matching ---
+const nkey = (s: string) => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/&/g, " and ").replace(/^\s*the\s+/, "").replace(/[^a-z0-9]/g, "");
+function lev(a: string, b: string) { const m = a.length, n = b.length; let p = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) { const c = [i]; for (let j = 1; j <= n; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; } return p[n]; }
+const sim = (a: string, b: string) => { const x = nkey(a), y = nkey(b); if (!x || !y) return 0; if (x === y) return 1; return 1 - lev(x, y) / Math.max(x.length, y.length); };
+const timeMin = (t?: string) => { const m = String(t || "").match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; };
+const canon = (v: any): string => v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}" : JSON.stringify(v);
+const isTbd = (s: string) => !s || /^\s*(tbd|tba|opponent tbd)\s*$/i.test(s);
+const resOf = (games: any[]) => { let w = 0, l = 0, any = false; for (const g of games || []) { if (!g) continue; if (g.result === "W") { w++; any = true; } else if (g.result === "L" || g.result === "FF") { l++; any = true; } } return any ? { w, l } : null; };
+const sameScore = (a: any, b: any) => a && b && a.w === b.w && a.l === b.l;
+const uid = () => crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+const blankGames = () => Array.from({ length: 5 }, () => ({ p: ["", ""], opp: [], result: "" }));
+
+type Plan = { teams: any[]; creates: any[]; fills: any[]; flags: any[]; summary: any };
+// teams: league teams with {id,name,aliases,la_team_id}; matches: this season's matches {id,team_id,data}; flagsPrev: existing flags
+function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[], seasonId: string, source: string): Plan {
+  // 1) LeagueApps teams → app teams: saved id first, then name/alias match, else a new team
+  const laTeams = new Map<string, string>();
+  for (const g of games) for (const s of [g.away, g.home]) if (s) laTeams.set(s.id, s.name);
+  const taken = new Set<string>(), teamPlan: any[] = [], appOf = new Map<string, string>();   // la id → team key
+  const pickTeam = new Map<string, any>();
+  // pass 1: saved LeagueApps id, then the best name/alias match (best pairs first, so close names don't steal)
+  for (const [laId] of laTeams) { const t = teams.find(x => x.la_team_id === laId); if (t) { pickTeam.set(laId, t); taken.add(t.id); } }
+  const pairs: { laId: string; x: any; s: number }[] = [];
+  for (const [laId, name] of laTeams) if (!pickTeam.has(laId))
+    for (const x of teams) if (!x.la_team_id) pairs.push({ laId, x, s: Math.max(sim(x.name, name), ...(x.aliases || []).map((a: string) => sim(a, name))) });
+  for (const c of pairs.filter(c => c.s >= 0.85).sort((a, b) => b.s - a.s)) if (!pickTeam.has(c.laId) && !taken.has(c.x.id)) { pickTeam.set(c.laId, c.x); taken.add(c.x.id); }
+  // pass 2: a renamed team ("Free Agent Team 2" → "Blues Cues") — match by schedule: same dates against the same opponents
+  const laName = (laId: string) => pickTeam.get(laId)?.name || laTeams.get(laId) || "";
+  for (const [laId] of laTeams) {
+    if (pickTeam.has(laId)) continue;
+    const mineLa = games.filter(g => g.away?.id === laId || g.home?.id === laId).map(g => ({ date: g.date, opp: g.away?.id === laId ? g.home : g.away }));
+    if (mineLa.length < 3) continue;
+    const scored = teams.filter(x => !x.la_team_id && !taken.has(x.id)).map(x => {
+      const ms = matches.filter(m => m.team_id === x.id);
+      const hits = mineLa.filter(g => g.opp && ms.some(m => m.data?.date === g.date && Math.max(sim(m.data?.opponent || "", laName(g.opp!.id)), sim(m.data?.opponent || "", g.opp!.name)) >= 0.8)).length;
+      return { x, hits };
+    }).filter(c => c.hits >= 3 && c.hits >= 0.6 * mineLa.length).sort((a, b) => b.hits - a.hits);
+    if (scored[0] && (!scored[1] || scored[1].hits < scored[0].hits)) { pickTeam.set(laId, scored[0].x); taken.add(scored[0].x.id); }
+  }
+  for (const [laId, name] of laTeams) {
+    const t = pickTeam.get(laId);
+    const key = "la" + laId;
+    teamPlan.push(t ? { key, existing_id: t.id, la_team_id: laId, name: t.name, la_name: name, link: t.la_team_id !== laId, aliases: nkey(t.name) === nkey(name) ? [] : [name] }
+                    : { key, existing_id: null, la_team_id: laId, name, la_name: name, link: true, aliases: [] });
+    appOf.set(laId, key);
+  }
+  const keyTeam = new Map(teamPlan.map(t => [t.key, t]));
+  const nameOf = (laId?: string, fallback = "") => laId ? (keyTeam.get(appOf.get(laId)!)?.name || laTeams.get(laId) || fallback) : fallback;
+
+  // 2) games → each team's match
+  const creates: any[] = [], fills: any[] = [], flags: any[] = [];
+  const byTeam = new Map<string, any[]>();
+  for (const m of matches) { if (!byTeam.has(m.team_id)) byTeam.set(m.team_id, []); byTeam.get(m.team_id)!.push(m); }
+  const used = new Set<string>();
+  const flagSeen = (matchId: string, kind: string, la: any) => flagsPrev.some(f => f.match_id === matchId && f.kind === kind && (f.status === "ignored" || f.status === "open") && canon(f.la_value) === canon(la));
+  const sorted = [...games].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.id.localeCompare(b.id));
+  for (const g of sorted) {
+    for (const [us, them] of [[g.home, g.away], [g.away, g.home]] as [LaSide | null, LaSide | null][]) {
+      if (!us) continue;
+      const tp = keyTeam.get(appOf.get(us.id)!)!;
+      const opp = them ? nameOf(them.id, them.name) : "";
+      const score = g.status === "cancelled" ? null : (us.score != null && them?.score != null && (g.status === "played" || g.status === "forfeit")) ? { w: us.score, l: them.score } : null;
+      const la = { game: g.id, team: us.id, ...(them ? { opp: them.id } : {}) };
+      const mine = tp.existing_id ? (byTeam.get(tp.existing_id) || []) : [];
+      let hit = mine.find(m => m.data?.la?.game === g.id);
+      if (!hit) {
+        // first link: same date, best opponent match (or missing), not already linked to another game.
+        // If that's the team's only match that day and its only LeagueApps game that day, link it even if the
+        // opponent differs; the difference becomes a flag rather than a duplicate match.
+        const day = mine.filter(m => !used.has(m.id) && !m.data?.la?.game && m.data?.date === g.date);
+        const laDay = games.filter(x => x.date === g.date && (x.away?.id === us.id || x.home?.id === us.id)).length;
+        hit = day.map(m => ({ m, s: isTbd(m.data?.opponent) || !opp ? 0.5 : Math.max(sim(m.data.opponent, opp), sim(m.data.opponent, them?.name || "")) }))
+          .filter(c => c.s >= 0.5 || (day.length === 1 && laDay === 1))
+          .sort((a, b) => b.s - a.s || Math.abs(timeMin(a.m.data?.time) - timeMin(g.time)) - Math.abs(timeMin(b.m.data?.time) - timeMin(g.time)))[0]?.m;
+      }
+      if (!hit) {
+        creates.push({ id: uid(), team_key: tp.key, la_game: g.id, data: {
+          date: g.date, ...(g.time ? { time: g.time } : {}), opponent: opp, ...(g.table ? { table: g.table } : {}),
+          roster: [], games: blankGames(), comment: "", names: {}, created: Date.now() + creates.length, imported: "LeagueApps", la,
+          ...(g.playoff ? { playoff: true, poRound: g.type } : {}), ...(g.note ? { laNote: g.note } : {}),
+          ...(score ? { official: { ...score, src: "leagueapps", ...(g.status === "forfeit" ? { forfeit: true } : {}) } } : {}),
+          ...(g.status === "cancelled" ? { cancelled: true, cancelledAt: Date.now() } : {}) } });
+        continue;
+      }
+      used.add(hit.id);
+      const d = hit.data || {}, set: any = {};
+      if (d.la?.game !== g.id || d.la?.opp !== la.opp) set.la = la;
+      // details: fill what's missing; a different date/time/opponent is a flag
+      const moved: any = {};
+      if (!d.date) set.date = g.date; else if (d.date !== g.date) moved.date = g.date;
+      if (g.time) { if (!d.time) set.time = g.time; else if (d.time !== g.time) moved.time = g.time; }
+      if (opp) { if (isTbd(d.opponent)) set.opponent = opp; else if (sim(d.opponent, opp) < 0.8 && sim(d.opponent, them?.name || "") < 0.8) moved.opponent = opp; }
+      if (g.table && !d.table) set.table = g.table;
+      if (g.playoff && !d.playoff) { set.playoff = true; if (!d.poRound) set.poRound = g.type; }
+      if (g.note && g.note !== d.laNote) set.laNote = g.note;
+      if (Object.keys(moved).length) {
+        const lv = moved, av = { date: d.date || "", time: d.time || "", opponent: d.opponent || "" };
+        if (!flagSeen(hit.id, "moved", lv)) flags.push({ match_id: hit.id, team_key: tp.key, kind: "moved", la_game: g.id, app_value: av, la_value: lv });
+      }
+      // scores: fill if missing; a different score is a flag
+      if (score) {
+        const app = d.official?.override ? d.official : resOf(d.games) || d.official || null;
+        if (!app) set.official = { ...score, src: "leagueapps", ...(g.status === "forfeit" ? { forfeit: true } : {}) };
+        else if (!sameScore(app, score) && !flagSeen(hit.id, "score", score)) flags.push({ match_id: hit.id, team_key: tp.key, kind: "score", la_game: g.id, app_value: { w: app.w, l: app.l }, la_value: score });
+      }
+      // cancelled: mark it unless the team already played it, then ask
+      if (g.status === "cancelled" && !d.cancelled) {
+        if (!resOf(d.games) && !d.official && !d.locked) set.cancelled = true, set.cancelledAt = Date.now();
+        else if (!flagSeen(hit.id, "cancelled", { cancelled: true })) flags.push({ match_id: hit.id, team_key: tp.key, kind: "cancelled", la_game: g.id, app_value: { cancelled: false }, la_value: { cancelled: true } });
+      }
+      if (Object.keys(set).length) fills.push({ id: hit.id, team_key: tp.key, set, date: g.date, opponent: opp || d.opponent || "", locked: !!d.locked });
+    }
+  }
+  const realFill = (f: any) => Object.keys(f.set).some(k => k !== "la" && k !== "laNote");
+  const summary = {
+    games: games.length, source,
+    teams_new: teamPlan.filter(t => !t.existing_id).map(t => t.name),
+    teams_linked: teamPlan.filter(t => t.existing_id && t.link).map(t => ({ app: t.name, la: t.la_name })),
+    matches_new: creates.length,
+    new_list: creates.slice(0, 60).map(c => ({ team: keyTeam.get(c.team_key)?.name, date: c.data.date, opponent: c.data.opponent, cancelled: !!c.data.cancelled, score: c.data.official ? `${c.data.official.w}–${c.data.official.l}` : "" })),
+    scores_filled: fills.filter(f => f.set.official).length + creates.filter(c => c.data.official).length,
+    details_filled: fills.filter(f => ["date", "time", "opponent", "table", "playoff"].some(k => k in f.set)).length,
+    cancelled: fills.filter(f => f.set.cancelled).length + creates.filter(c => c.data.cancelled).length,
+    linked: fills.filter(f => f.set.la).length,
+    fill_list: fills.filter(realFill).slice(0, 60).map(f => ({ team: keyTeam.get(f.team_key)?.name, date: f.date, opponent: f.opponent, what: Object.keys(f.set).filter(k => k !== "la" && k !== "laNote" && k !== "cancelledAt" && k !== "poRound") })),
+    flags: flags.map(f => ({ team: keyTeam.get(f.team_key)?.name, kind: f.kind, app: f.app_value, la: f.la_value })),
+  };
+  return { teams: teamPlan, creates, fills, flags, summary };
+}
+
+async function laSync(admin: any, leagueId: string, seasonId: string, apply: boolean, source: string, uidUser: string | null) {
+  const { data: lg } = await admin.from("leagues").select("id,name,current_season_id,la_site,la_program").eq("id", leagueId).maybeSingle();
+  if (!lg) return json({ error: "League not found." }, 404);
+  if (!lg.la_site || !lg.la_program) return json({ error: "Add this league's LeagueApps link first." }, 409);
+  const season = seasonId || lg.current_season_id;
+  const { data: sz } = await admin.from("league_seasons").select("id,name,league_id").eq("id", season).maybeSingle();
+  if (!sz || sz.league_id !== leagueId) return json({ error: "Pick a season in this league." }, 400);
+  let games: LaGame[];
+  try { games = await fetchLeagueApps(lg.la_site, lg.la_program); }
+  catch (e) { const msg = (e as Error).message; await admin.from("leagues").update({ la_last_error: msg, la_last_sync: new Date().toISOString() }).eq("id", leagueId); return json({ error: msg }, 502); }
+  const { data: teams } = await admin.from("teams").select("id,name,aliases,la_team_id").eq("league_id", leagueId);
+  const tids = (teams || []).map((t: any) => t.id);
+  const { data: ms } = tids.length ? await admin.from("matches").select("id,team_id,data").in("team_id", tids) : { data: [] };
+  const matches = (ms || []).filter((m: any) => m.data?.seasonId === season);
+  const { data: fl } = await admin.from("import_flags").select("match_id,kind,status,la_value").eq("league_id", leagueId);
+  const plan = planSync(games, teams || [], matches, fl || [], season, source);
+  plan.summary.season = sz.name;
+  if (!apply) return json({ summary: plan.summary });
+  const nothing = !plan.creates.length && !plan.fills.length && !plan.flags.length && !plan.teams.some(t => !t.existing_id || t.link);
+  if (nothing) { await admin.from("leagues").update({ la_last_sync: new Date().toISOString(), la_last_error: null }).eq("id", leagueId); return json({ summary: plan.summary, applied: { nothing: true } }); }
+  const { data: res, error } = await admin.rpc("la_apply", { p_league: leagueId, p_season: season, p_source: source, p_user: uidUser,
+    p_teams: plan.teams, p_creates: plan.creates, p_fills: plan.fills, p_flags: plan.flags, p_summary: plan.summary });
+  if (error) { console.error("la_apply", error); return json({ error: /la_apply|import_batches|la_site/.test(error.message || "") ? "The database is missing update 017." : error.message }, 500); }
+  return json({ summary: plan.summary, applied: res });
+}
+async function laCron(url: string, service: string) {
+  const admin = createClient(url, service, { auth: { persistSession: false } });
+  const { data: lgs } = await admin.from("leagues").select("id,la_last_sync").eq("la_auto", true).not("la_program", "is", null);
+  const out: any[] = [];
+  for (const lg of lgs || []) {
+    // at most once an hour per league, whoever calls
+    if (lg.la_last_sync && Date.now() - Date.parse(lg.la_last_sync) < 3600e3) { out.push({ id: lg.id, skipped: "recent" }); continue; }
+    const r = await laSync(admin, lg.id, "", true, "leagueapps-daily", null);
+    out.push({ id: lg.id, status: r.status });
+  }
+  return json({ ok: true, leagues: out });
 }
 
 // ---------- league schedule reading (fallback for layouts the app can't parse itself) ----------
@@ -304,6 +549,9 @@ Deno.serve(async (req) => {
     const url = Deno.env.get("SUPABASE_URL")!;
     const anon = Deno.env.get("SUPABASE_ANON_KEY")!;
     const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const url0 = Deno.env.get("SUPABASE_URL")!, service0 = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    // the database scheduler's daily LeagueApps run (no user; does only that fixed job, at most hourly per league)
+    if (new URL(req.url).searchParams.get("job") === "leagueapps-daily") return await laCron(url0, service0);
     const auth = req.headers.get("Authorization") || "";
     const jwt = auth.replace(/^Bearer\s+/i, "");
     if (!jwt) return json({ error: "Sign in first." }, 401);
@@ -315,6 +563,14 @@ Deno.serve(async (req) => {
 
     const body = await req.json().catch(() => ({}));
     if (body.action === "schedule") return await readSchedule(body, u.user.id, KEY, url, service);
+    if (body.action === "la_sync") {
+      const leagueId = String(body.leagueId || "");
+      if (!/^[0-9a-f-]{36}$/i.test(leagueId)) return json({ error: "Bad league." }, 400);
+      const admin = createClient(url, service, { auth: { persistSession: false } });
+      const { data: who } = await admin.from("admins").select("role,league_id").eq("user_id", u.user.id).maybeSingle();
+      if (!(who?.role === "owner" || (who?.role === "league" && who.league_id === leagueId))) return json({ error: "Only a site admin or this league's admin can refresh its schedule." }, 403);
+      return await laSync(admin, leagueId, String(body.seasonId || ""), !!body.apply, "leagueapps", u.user.id);
+    }
     if (body.action === "preview") return await writePreview(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "season") return await writeSeason(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "visit") return await recordVisit(req, body, asUser, url, service);
@@ -323,16 +579,19 @@ Deno.serve(async (req) => {
     const { data: row } = await asUser.from("matches").select("id,team_id,data").eq("id", matchId).maybeSingle();
     if (!row) return json({ error: "Match not found." }, 404);
     const m = row.data || {};
-    if (!m.locked) return json({ error: "Lock the match first." }, 409);
+    // a report is written for a locked match, or a cancelled one (stamped by when it was locked/cancelled)
+    const stamp = m.locked ? m.lockedAt : m.cancelled ? m.cancelledAt : null;
+    if (!stamp) return json({ error: "Lock the match first." }, 409);
 
     // the facts must describe this match as it's saved
-    const sc = count(m.games);
-    if (facts.lockedAt !== m.lockedAt || facts.score?.us !== sc.w || facts.score?.them !== sc.l)
+    // an official score (from LeagueApps) counts when no games were entered, or when an admin chose it
+    const gsc = count(m.games), sc = m.official && (m.official.override || gsc.w + gsc.l === 0) ? { w: Number(m.official.w) || 0, l: Number(m.official.l) || 0 } : gsc;
+    if (facts.lockedAt !== stamp || (!m.cancelled && (facts.score?.us !== sc.w || facts.score?.them !== sc.l)))
       return json({ error: "The match changed. Reopen the report." }, 409);
 
     const admin = createClient(url, service, { auth: { persistSession: false } });
     const { data: prev } = await admin.from("match_reports").select("*").eq("match_id", matchId).maybeSingle();
-    if (prev && prev.locked_at === m.lockedAt && !force) return json({ report: prev });
+    if (prev && prev.locked_at === stamp && !force) return json({ report: prev });
     // owners and this league's admins can rewrite without limit; everyone else is capped
     const [{ data: who }, { data: tm }] = await Promise.all([
       admin.from("admins").select("role,league_id").eq("user_id", u.user.id).maybeSingle(),
@@ -402,7 +661,7 @@ Deno.serve(async (req) => {
     };
     if (!data.headline || !data.summary) { console.error("missing pieces", text.slice(0, 1500)); return json({ error: "Claude's reply was missing the headline or summary." }, 502); }
 
-    const rec = { match_id: matchId, team_id: row.team_id, locked_at: m.lockedAt, data, model: MODEL, gen_count: (prev?.gen_count || 0) + 1, updated_at: new Date().toISOString() };
+    const rec = { match_id: matchId, team_id: row.team_id, locked_at: stamp, data, model: MODEL, gen_count: (prev?.gen_count || 0) + 1, updated_at: new Date().toISOString() };
     const { error: we } = await admin.from("match_reports").upsert(rec);
     if (we) { console.error("save", we); return json({ error: "Couldn't save the report." }, 500); }
     return json({ report: rec });

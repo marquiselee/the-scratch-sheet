@@ -13,6 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest?v=27">
 <meta name="apple-mobile-web-app-title" content="Scratch Sheet">
 <!-- Changelog
+  v77 2026-12-01: League tab: LeagueApps schedule sync (link, Refresh with summary + Apply, daily auto-update, flags with Update/Ignore, undoable import history incl. Excel). Official scores and cancelled matches. Claude previews and season updates write themselves only for the team's own users; league/site admins get Write buttons. Needs migration 017, the daily-job SQL, the prompt update and the updated match-report function.
   v76 2026-12-01: Upcoming match cards get a Claude-written preview / pep talk (head-to-head history, form, who to watch). Written once per card, refreshed only after another match is locked. Needs migration 016 and the updated match-report function.
   v75 2026-11-12: Season update: tells Claude the season stage (first match, early, mid, final stretch, playoffs, over) so early updates react to the start.
   v74 2026-11-12: Stats tab: Claude writes a 3–4 sentence season-so-far update after each locked match (one per lock, not per view), with earlier updates kept. Needs migration 015 and the updated match-report function.
@@ -270,6 +271,16 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .legend{font-size:12px;color:var(--muted)}
 .tools{display:flex;gap:4px}
 .has-note{color:var(--chalk)}
+.pill.cx,.res.cx{background:color-mix(in srgb,var(--muted) 18%,transparent);color:var(--muted);text-decoration:none}
+.off-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-left:5px;vertical-align:middle;opacity:.7}
+.mprev-empty{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.la-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:6px}
+.la-stats>div{display:grid;gap:2px;padding:8px 10px;border-radius:10px;background:var(--surface-2,color-mix(in srgb,var(--line) 35%,transparent))}
+.la-stats b{font:700 20px/1 var(--f-body)}
+.la-stats span{font-size:12px;color:var(--muted)}
+.la-sum{display:grid;gap:10px;border:1px solid var(--line);border-radius:12px;padding:12px}
+.la-list{margin:6px 0 0;padding-left:18px;font-size:13.5px;line-height:1.5;max-height:260px;overflow:auto}
+label.check{display:flex;gap:8px;align-items:center;font-size:14px}
 .mprev{display:grid;gap:4px;margin:10px 0;padding:10px 12px;border-left:4px solid var(--cloth);background:color-mix(in srgb,var(--cloth) 7%,transparent);border-radius:0 10px 10px 0}
 .mprev-h{font:700 16px/1.25 var(--f-body)}
 .mprev-t{margin:0;font-size:14.5px;line-height:1.5}
@@ -558,7 +569,12 @@ function matchNo(m) {
   return { n: same.findIndex(([id]) => id === (m.id || S.view.matchId)) + 1, of: same.length };
 }
 function score(m) {
-  const w = m.games.filter(g => g.result === "W").length, l = m.games.filter(g => g.result === "L" || g.result === "FF").length;
+  if (m.cancelled) return { w: 0, l: 0, res: "", cancelled: true };
+  const gw = m.games.filter(g => g.result === "W").length, gl = m.games.filter(g => g.result === "L" || g.result === "FF").length;
+  // an official score (from LeagueApps) counts when no games were entered, or when a league admin chose it
+  const o = m.official;
+  if (o && (o.override || (!gw && !gl && !m.forfeit))) { const w = Number(o.w) || 0, l = Number(o.l) || 0; return { w, l, res: w > l ? "W" : l > w ? "L" : "T", official: true }; }
+  const w = gw, l = gl;
   const done = m.games.every(g => g.result);
   let res = "";
   if (m.forfeit) res = m.forfeit === "us" ? "L" : "W";
@@ -935,7 +951,7 @@ function deviceKind() {
 const logEvent = (type, team, meta) => { try { sb.rpc("log_event", { p_type: type, p_team: team || null, p_device: deviceId(), p_meta: meta || {} }).then(() => {}, () => {}); } catch (e) {} };
 
 /* ---------- Home Screen install + fresh versions ---------- */
-const APP_VERSION = "v76";   // bump with each release; open apps compare it with the live page and offer a reload
+const APP_VERSION = "v77";   // bump with each release; open apps compare it with the live page and offer a reload
 let installEvt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (S.phase === "app") render(); });
 window.addEventListener("appinstalled", () => { logEvent("installed", S.teamId); installEvt = null; S.installed = true; if (S.phase === "app") render(); toast("Added to your Home Screen."); });
@@ -1069,11 +1085,11 @@ function scrTable(m) {
 // (or the opponent changes). Looking at the card again never writes a new one.
 const oppKey = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
 function isUpcoming(m) {
-  return m && !m.locked && !m.forfeit && !(m.games || []).some(g => g.result) && (!m.date || m.date >= todayISO());
+  return m && !m.locked && !m.forfeit && !m.official && !(m.games || []).some(g => g.result) && (!m.date || m.date >= todayISO());
 }
 function previewState(id) {
   const m = S.matches[id], p = S.previews?.[id], lk = seasonLock(m.seasonId);
-  return { p, asOf: lk.asOf, current: !!p?.data?.summary && Number(p.as_of) >= lk.asOf && (p.data.opponent || "") === (m.opponent || "") };
+  return { p, asOf: lk.asOf, current: !!p?.data?.summary && Number(p.as_of) >= lk.asOf && (p.data.opponent || "") === (m.opponent || "") && !!p.data.cancelled === !!m.cancelled };
 }
 function previewFacts(id) {
   const m = { id, ...S.matches[id] }, sid = m.seasonId, sf = seasonFacts(sid), lk = seasonLock(sid);
@@ -1089,6 +1105,7 @@ function previewFacts(id) {
   const no = matchNo(m);
   return {
     asOf: lk.asOf,
+    ...(m.cancelled ? { cancelled: "This match has been cancelled. Instead of a preview, write a short in-voice note about the cancellation." } : {}),
     match: { opponent: m.opponent || "", date: m.date || "", time: fmtTime(m.time) || undefined, table: m.table || undefined, venue: m.venue || undefined,
       when: days === 0 ? "tonight" : days === 1 ? "tomorrow" : days != null ? `in ${days} days` : undefined,
       playoff: m.playoff ? (m.poRound || "playoffs") : undefined, doubleheader: no.of > 1 ? `match ${no.n} of ${no.of} tonight` : undefined },
@@ -1123,13 +1140,15 @@ function viewPreview(m) {
   if (!isUpcoming(m) || !S.previews?._loaded) return "";
   const id = m.id, st = previewState(id), busyNow = prevPending.has(id), d = st.p?.data;
   // write when missing or out of date; right after a lock, give the locking phone 90 s to do it first
-  if (!st.current && S.canWrite && (!st.asOf || Date.now() - st.asOf > 90000)) setTimeout(() => requestPreview(id), 0);
-  if (!d?.summary) return busyNow ? `<div class="mprev"><div class="eyebrow">Preview</div><p class="small muted rp-writing" style="margin:0">Claude is sizing up ${esc(m.opponent || "the opponent")}…</p></div>` : "";
+  // written automatically only when the team's own members or team admins open it; league and site admins use the button
+  if (!st.current && S.canWrite && !isLeagueRole() && (!st.asOf || Date.now() - st.asOf > 90000)) setTimeout(() => requestPreview(id), 0);
+  if (!d?.summary) return busyNow ? `<div class="mprev"><div class="eyebrow">${m.cancelled ? "Cancelled" : "Preview"}</div><p class="small muted rp-writing" style="margin:0">Claude is ${m.cancelled ? "writing about the cancellation" : `sizing up ${esc(m.opponent || "the opponent")}`}…</p></div>`
+    : isLeagueRole() ? `<div class="mprev mprev-empty"><span class="small muted">No ${m.cancelled ? "cancellation note" : "preview"} yet. It's written when the team opens this match.</span><button class="btn small" data-act="preview-rewrite" data-id="${id}">Write ${m.cancelled ? "note" : "preview"}</button></div>` : "";
   return `<div class="mprev">
-    <div class="eyebrow">Preview${busyNow ? ` · <span class="rp-writing">${st.current ? "rewriting…" : "updating…"}</span>` : ""}</div>
+    <div class="eyebrow">${m.cancelled ? "Cancelled" : "Preview"}${!st.current && !busyNow ? " · out of date" : ""}${busyNow ? ` · <span class="rp-writing">${st.current ? "rewriting…" : "updating…"}</span>` : ""}</div>
     ${d.headline ? `<div class="mprev-h">${esc(d.headline)}</div>` : ""}
     <p class="mprev-t">${esc(d.summary)}</p>
-    ${isAdmin() && !busyNow ? `<div class="row spread"><span class="small muted">Written by Claude</span><button class="btn small ghost" data-act="preview-rewrite" data-id="${id}">Rewrite</button></div>` : `<div class="small muted">Written by Claude</div>`}
+    ${isAdmin() && !busyNow ? `<div class="row spread"><span class="small muted">Written by Claude</span><button class="btn small ghost" data-act="preview-rewrite" data-id="${id}">${st.current ? "Rewrite" : "Update"}</button></div>` : `<div class="small muted">Written by Claude</div>`}
   </div>`;
 }
 
@@ -1149,13 +1168,13 @@ function currentCard(m, compact) {
       <div style="min-width:0"><div class="eyebrow">${esc(full)}${fmtTime(m.time) ? " · " + fmtTime(m.time) : ""}${m.table ? " · " + esc(m.table) : ""}${no.of > 1 ? ` · Doubleheader match ${no.n} of ${no.of}` : ""}${m.playoff ? " · Playoff" : ""}</div>
         <h2>vs ${esc(m.opponent || "Opponent TBD")}</h2>
         <div class="small muted">${n ? `${n} present` : "Nobody checked in yet"}${m.locked ? ' · <span class="tag"><span class="lock-ico" aria-hidden="true"></span>Locked</span>' : m.lineupFinal ? ' · <span class="tag">Lineup final</span>' : ""}</div></div>
-      <div class="score"><b>${m.forfeit ? "FF" : sc.w + "–" + sc.l}</b>${sc.res ? `<span class="res ${sc.res}">${resLabel(sc.res)}</span>` : ""}</div>
+      <div class="score">${m.cancelled ? `<span class="res cx">Cancelled</span>` : `<b>${m.forfeit ? "FF" : sc.w + "–" + sc.l}</b>${sc.res ? `<span class="res ${sc.res}">${resLabel(sc.res)}</span>` : ""}${sc.official ? `<span class="small muted">Official score</span>` : ""}`}</div>
     </div>`}
     ${viewPreview(m)}
     ${compact ? `<div class="cur-split"><div class="cur-col"><div class="cur-col-h">Matches</div><div class="cur-games">${games}</div></div><div class="cur-div" aria-hidden="true"></div><div class="cur-col"><div class="cur-col-h">Scratches${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</div>${scrTable(m)}</div></div>` : `<div class="cur-games">${games}</div>`}
     ${compact ? "" : (m.scratches || []).length ? `<div class="cur-scr">${m.scratches.slice().reverse().map(x => `<span class="scr">${m.locked ? "" : `<button class="scr-edit w" data-act="edit-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Edit scratch">`}G${x.game + 1} · <b>${esc(pName(m.seasonId, x.player, m))}</b> · ${scrLabel(x.type)}${m.locked ? "" : ` <span class="pen" aria-hidden="true">✎</span></button><button class="x w" data-act="rm-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Remove scratch">×</button>`}</span>`).join("")}</div>` : ""}
     <div class="row"><button class="btn primary" data-act="open" data-id="${m.id}">${m.locked ? "View match" : m.games.some(g => g.p[0]) ? "Open match" : "Set lineup"}</button>
-      ${compact ? "" : m.locked ? `<button class="btn rep-btn rep-stack" data-act="report-open" data-id="${m.id}">${REPORT_ICON}Match Report</button>` : `<button class="btn w" data-act="scratch" data-m="${m.id}" ${(m.roster || []).length ? "" : "disabled"}>Log scratch</button>`}
+      ${compact ? "" : m.locked || m.cancelled ? `<button class="btn rep-btn rep-stack" data-act="report-open" data-id="${m.id}">${REPORT_ICON}Match Report</button>` : `<button class="btn w" data-act="scratch" data-m="${m.id}" ${(m.roster || []).length ? "" : "disabled"}>Log scratch</button>`}
       ${(m.scratches || []).length ? `<span class="small muted">${m.scratches.length} scratch${m.scratches.length === 1 ? "" : "es"} this match</span>` : ""}</div>
   </div>`;
 }
@@ -1168,8 +1187,8 @@ function viewMatches(sid) {
       <div class="mdate">${mon}<b>${day}</b></div>
       <div style="min-width:0"><div class="mtitle">vs ${esc(m.opponent || "Opponent TBD")}</div>
         <div class="small muted">${esc(rest)}${fmtTime(m.time) ? " · " + fmtTime(m.time) : ""}${m.table ? " · " + esc(m.table) : ""}${no.of > 1 ? ` · <span class="tag">Doubleheader · match ${no.n}</span>` : ""}${matchNotes(m).length ? " · has notes" : ""}${m.locked ? ' · <span class="tag"><span class="lock-ico" aria-hidden="true"></span>Locked</span>' : ""}</div></div>
-      <span class="score-wrap"><span class="pill ${sc.res}">${sc.res ? resLabel(sc.res) + " " : ""}${m.forfeit ? "by forfeit" : sc.w + "–" + sc.l}</span><span class="chev" aria-hidden="true"></span></span>
-    </button>${m.locked ? `<button class="btn scr-btn rep-btn rep-stack" data-act="report-open" data-id="${m.id}" title="View the match report">${REPORT_ICON}Match Report</button>` : `<button class="btn w scr-btn" data-act="scratch" data-m="${m.id}" ${(m.roster || []).length ? "" : "disabled"} title="${!(m.roster || []).length ? "Check in players first" : "Log a scratch for this match"}">Log scratch${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</button>`}</div>${open ? `<div class="mexp">${currentCard(m, true)}</div>` : ""}</div>`;
+      <span class="score-wrap">${m.cancelled ? `<span class="pill cx">Cancelled</span>` : `<span class="pill ${sc.res}"${sc.official ? ' title="Official score from LeagueApps"' : ""}>${sc.res ? resLabel(sc.res) + " " : ""}${m.forfeit ? "by forfeit" : sc.w + "–" + sc.l}${sc.official ? '<span class="off-dot" aria-label="official score"></span>' : ""}</span>`}<span class="chev" aria-hidden="true"></span></span>
+    </button>${m.locked || m.cancelled ? `<button class="btn scr-btn rep-btn rep-stack" data-act="report-open" data-id="${m.id}" title="View the match report">${REPORT_ICON}Match Report</button>` : `<button class="btn w scr-btn" data-act="scratch" data-m="${m.id}" ${(m.roster || []).length ? "" : "disabled"} title="${!(m.roster || []).length ? "Check in players first" : "Log a scratch for this match"}">Log scratch${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</button>`}</div>${open ? `<div class="mexp">${currentCard(m, true)}</div>` : ""}</div>`;
   }).join("");
   return `
   <section style="display:grid;gap:12px">
@@ -1572,12 +1591,13 @@ function scratchStats(sid, ms) {
 /* ---------- season-so-far update (Stats tab): written by Claude after each locked match ---------- */
 // latest lock in a season: the summary is current when it covers this lock
 function seasonLock(sid) {
-  const locked = Object.values(S.matches).filter(m => m.seasonId === sid && m.locked && Number(m.lockedAt));
-  return { n: locked.length, asOf: locked.length ? Math.max(...locked.map(m => Number(m.lockedAt))) : 0 };
+  // season events: locked matches and cancelled ones
+  const st = Object.values(S.matches).filter(m => m.seasonId === sid).map(m => Number(repStamp(m)) || 0).filter(Boolean);
+  return { n: st.length, asOf: st.length ? Math.max(...st) : 0 };
 }
 function seasonFacts(sid) {
   const s = S.seasons[sid], lk = seasonLock(sid), team = S.team.name || "Our team";
-  const ms = seasonMatches(sid).filter(m => m.locked).sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.created || 0) - (b.created || 0));
+  const ms = seasonMatches(sid).filter(m => m.locked || m.cancelled || m.official).sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.created || 0) - (b.created || 0));
   const name = (id, m) => pName(sid, id, m).replace(/ \(sub\)$/, "");
   const rec = arr => arr.reduce((a, x) => { const r = score(x).res; if (r) a[r]++; return a; }, { W: 0, L: 0, T: 0 });
   const fmtRec = r => `${r.W}–${r.L}${r.T ? "–" + r.T : ""}`;
@@ -1620,8 +1640,8 @@ function seasonFacts(sid) {
     record: po.length ? { regularSeason: fmtRec(rec(reg)), playoffs: fmtRec(rec(po)), overall: fmtRec(rec(ms)) } : { season: fmtRec(rec(reg)) },
     gamesRecord: (() => { const t = gw(ms); return `${t.w}–${t.l}`; })(),
     streak: seq.length && streak >= 2 ? `${streak} straight ${seq[seq.length - 1] === "W" ? "wins" : seq[seq.length - 1] === "L" ? "losses" : "ties"}` : null,
-    results: ms.map(m => { const sc = score(m); return { date: m.date || "", opponent: m.opponent || "TBD", score: m.forfeit ? "forfeit" : `${sc.w}–${sc.l}`, result: { W: "win", L: "loss", T: "tie" }[sc.res] || "", playoff: m.playoff ? (m.poRound || "playoffs") : undefined }; }),
-    latestMatch: latest ? { date: latest.date || "", opponent: latest.opponent || "TBD", score: `${lsc.w}–${lsc.l}`, result: { W: "win", L: "loss", T: "tie" }[lsc.res] || "", forfeit: latest.forfeit ? (latest.forfeit === "them" ? "opponent forfeited" : "we forfeited") : undefined, reportHeadline: lrep?.headline || undefined } : null,
+    results: ms.map(m => { const sc = score(m); return { date: m.date || "", opponent: m.opponent || "TBD", score: m.cancelled ? "cancelled" : m.forfeit ? "forfeit" : `${sc.w}–${sc.l}`, result: m.cancelled ? "cancelled" : { W: "win", L: "loss", T: "tie" }[sc.res] || "", playoff: m.playoff ? (m.poRound || "playoffs") : undefined }; }),
+    latestMatch: latest ? { date: latest.date || "", opponent: latest.opponent || "TBD", ...(latest.cancelled ? { cancelled: true } : {}), score: `${lsc.w}–${lsc.l}`, result: { W: "win", L: "loss", T: "tie" }[lsc.res] || "", forfeit: latest.forfeit ? (latest.forfeit === "them" ? "opponent forfeited" : "we forfeited") : undefined, reportHeadline: lrep?.headline || undefined } : null,
     trend: ms.length >= 5 ? { last3: { gamesWon: last3.w, gamesLost: last3.l, winPct: pct(last3), errorsPerMatch: +(last3.s / last3.n).toFixed(1) }, before: { gamesWon: before.w, gamesLost: before.l, winPct: pct(before), errorsPerMatch: +(before.s / before.n).toFixed(1) } } : undefined,
     teamErrors: { total: ms.reduce((a, m) => a + (m.scratches || []).length, 0), perMatch: ms.length ? +(ms.reduce((a, m) => a + (m.scratches || []).length, 0) / ms.length).toFixed(1) : 0 },
     players, pairs: pairList.slice(0, 4),
@@ -1649,15 +1669,16 @@ function viewSeasonSummary(sid) {
   const lk = seasonLock(sid), cur = S.seasonSums?.[sid], busyNow = sumPending.has(sid);
   // backup: if a lock didn't get its update (the locking phone went offline), the first visit after it writes one.
   // Waits 90 s after the lock so it doesn't race the locking phone's own request.
-  if (lk.n && S.seasonSums?._loaded && (!cur || Number(cur.as_of) < lk.asOf) && S.canWrite && Date.now() - lk.asOf > 90000) setTimeout(() => requestSeasonSummary(sid), 0);
-  if (!cur?.data?.summary) return busyNow ? `<section class="panel season-sum"><div class="eyebrow">Season so far</div><p class="small muted rp-writing" style="margin:0">Claude is writing the season update…</p></section>` : "";
+  if (lk.n && S.seasonSums?._loaded && (!cur || Number(cur.as_of) < lk.asOf) && S.canWrite && !isLeagueRole() && Date.now() - lk.asOf > 90000) setTimeout(() => requestSeasonSummary(sid), 0);
+  if (!cur?.data?.summary) return busyNow ? `<section class="panel season-sum"><div class="eyebrow">Season so far</div><p class="small muted rp-writing" style="margin:0">Claude is writing the season update…</p></section>`
+    : lk.n && isLeagueRole() ? `<section class="panel season-sum"><div class="row spread"><span class="small muted">No season update yet. It's written when the team uses the app.</span><button class="btn small" data-act="season-write" data-id="${esc(sid)}">Write season update</button></div></section>` : "";
   const d = cur.data, when = cur.updated_at ? new Date(cur.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
   const stale = Number(cur.as_of) < lk.asOf, hist = (cur.history || []).filter(h => h?.data?.summary), open = S.ui.seasonHist === sid;
   return `<section class="panel season-sum">
     <div class="eyebrow">Season so far${d.matches ? ` · after ${d.matches} match${d.matches === 1 ? "" : "es"}` : ""}${d.record ? ` · ${esc(d.record)}` : ""}${busyNow ? ` · <span class="rp-writing">${stale ? "updating…" : "rewriting…"}</span>` : ""}</div>
     ${d.headline ? `<h3 class="season-head">${esc(d.headline)}</h3>` : ""}
     <p class="season-text">${esc(d.summary)}</p>
-    <div class="row spread"><span class="small muted">Written by Claude${when ? " · " + when : ""}</span><span class="row">${hist.length ? `<button class="btn small ghost" data-act="season-history" data-id="${esc(sid)}">${open ? "Hide earlier" : `Earlier (${hist.length})`}</button>` : ""}${isAdmin() && !busyNow ? `<button class="btn small" data-act="season-rewrite" data-id="${esc(sid)}" title="Have Claude write a fresh take">Rewrite</button>` : ""}</span></div>
+    <div class="row spread"><span class="small muted">Written by Claude${when ? " · " + when : ""}</span><span class="row">${hist.length ? `<button class="btn small ghost" data-act="season-history" data-id="${esc(sid)}">${open ? "Hide earlier" : `Earlier (${hist.length})`}</button>` : ""}${isAdmin() && !busyNow ? `<button class="btn small" data-act="season-rewrite" data-id="${esc(sid)}" title="Have Claude write a fresh take">${stale ? "Update" : "Rewrite"}</button>` : ""}</span></div>
     ${open ? `<div class="season-hist">${hist.map(h => `<div class="season-old"><div class="small muted">After ${h.data.matches || "?"} match${h.data.matches === 1 ? "" : "es"}${h.data.record ? " · " + esc(h.data.record) : ""}${h.at ? " · " + new Date(h.at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : ""}</div>${h.data.headline ? `<b>${esc(h.data.headline)}</b>` : ""}<p>${esc(h.data.summary)}</p></div>`).join("")}</div>` : ""}
   </section>`;
 }
@@ -2060,7 +2081,7 @@ const US_STATES = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", 
 // which database update a "does not exist" error points to
 function missingUpdate(msg) {
   const m = String(msg || "");
-  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"], [/match_previews/, "016"]];
+  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"], [/match_previews/, "016"], [/import_flags|import_batches|la_apply|set_leagueapps|undo_import|resolve_flag/, "017"]];
   if (!/does not exist|could not find|schema cache/i.test(m)) return null;
   const hit = map.find(([re]) => re.test(m));
   return hit ? `The database is missing update ${hit[1]}. In Supabase → SQL Editor, run supabase/migrations/${hit[1]}_*.sql, then run every later update again in order (they're safe to re-run), and reload.` : null;
@@ -2212,6 +2233,105 @@ async function loadAdmins() {
   if (error) { toast(errMsg(error)); S.leagueAdmins = []; } else S.leagueAdmins = data;
   render();
 }
+/* ---------- LeagueApps schedule sync (League tab) ---------- */
+// The league's LeagueApps link; Refresh reads LeagueApps' public schedule (through the match-report function),
+// shows what it would change, and applies it as one batch that can be undone. Moved games and different
+// scores become flags to Update or Ignore. Leagues with daily updates on are refreshed every morning.
+async function loadLa(lid) {
+  const la = S.mgr.la ||= {};
+  if (la.loading === lid) return; la.loading = lid;
+  const [fl, bt] = await Promise.all([
+    sb.from("import_flags").select("id,match_id,team_id,kind,app_value,la_value,status,updated_at").eq("league_id", lid).eq("status", "open"),
+    sb.from("import_batches").select("id,source,created_at,summary,undone_at,undo_result,season_id").eq("league_id", lid).order("created_at", { ascending: false }).limit(15),
+  ]);
+  la.loading = null;
+  if (S.mgr.leagueId !== lid) return;
+  la.lid = lid; la.flags = fl.data || []; la.batches = bt.data || []; la.err = fl.error || bt.error ? errMsg(fl.error || bt.error) : null;
+  const ids = la.flags.map(f => f.match_id);
+  la.fm = {};
+  if (ids.length) { const { data } = await sb.from("matches").select("id,data").in("id", ids); (data || []).forEach(r => la.fm[r.id] = r.data); }
+  render();
+}
+const LA_SOURCE = { leagueapps: "LeagueApps refresh", "leagueapps-daily": "LeagueApps daily update", excel: "Excel import", flag: "Flag update" };
+const fmtWhen = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
+function laValue(kind, v) {
+  if (!v) return "";
+  if (kind === "score") return `${v.w}–${v.l}`;
+  if (kind === "cancelled") return v.cancelled ? "Cancelled" : "Not cancelled";
+  return [v.date ? fmtDay(v.date).slice(0, 2).join(" ") : "", v.time ? fmtTime(v.time) : "", v.opponent ? "vs " + v.opponent : ""].filter(Boolean).join(" · ");
+}
+function viewLeagueApps(d, lid) {
+  const lg = d.league;
+  if (!("la_url" in lg)) return `<section class="panel"><h3>LeagueApps</h3><p class="small muted" style="margin:0">To refresh the schedule from LeagueApps, run database update 017 (supabase/migrations/017_leagueapps_sync.sql), then reload.</p></section>`;
+  const la = S.mgr.la ||= {};
+  if (la.lid !== lid && la.loading !== lid) loadLa(lid);
+  const linked = !!lg.la_program, sid = S.mgr.seasonId, prev = la.preview, sm = prev?.summary;
+  const tname = id => d.teams.find(t => t.id === id)?.name || "A team";
+  const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
+  const flags = (la.flags || []).map(f => { const m = la.fm?.[f.match_id] || {}; return `<div class="lrow">
+      <div style="min-width:0"><b>${esc(tname(f.team_id))}</b> <span class="tag">${{ moved: "Moved", score: "Different score", cancelled: "Cancelled in LeagueApps" }[f.kind]}</span>
+        <div class="small muted">${esc(m.date ? fmtDay(m.date).slice(0, 2).join(" ") : "")}${m.opponent ? " vs " + esc(m.opponent) : ""}</div>
+        <div class="small">App: <b>${esc(laValue(f.kind, f.app_value))}</b> · LeagueApps: <b>${esc(laValue(f.kind, f.la_value))}</b></div></div>
+      <div class="row"><button class="btn small primary" data-act="la-flag" data-id="${f.id}" data-v="update">Update</button><button class="btn small" data-act="la-flag" data-id="${f.id}" data-v="ignore">Ignore</button></div>
+    </div>`; }).join("");
+  const batches = (la.batches || []).map(b => { const ap = b.summary?.applied || {}, a1 = S.ui.armed === "undo1-" + b.id, a2 = S.ui.armed === "undo2-" + b.id;
+    const what = b.source === "flag" ? `${esc(b.summary?.team || "")} · ${{ moved: "moved game", score: "score", cancelled: "cancellation" }[b.summary?.flag] || "update"}`
+      : [ap.matches_created ? n(ap.matches_created, "match added", "matches added") : "", ap.matches_filled ? n(ap.matches_filled, "filled in", "filled in") : "", ap.teams_created ? n(ap.teams_created, "new team", "new teams") : "", ap.flags ? n(ap.flags, "flag", "flags") : ""].filter(Boolean).join(" · ") || "links only";
+    const skipped = b.undo_result?.skipped?.length;
+    return `<div class="lrow">
+      <div style="min-width:0"><b>${LA_SOURCE[b.source] || esc(b.source)}</b> <span class="small muted">${fmtWhen(b.created_at)}</span><div class="small muted">${what}</div>
+        ${b.undone_at ? `<div class="small">Undone ${fmtWhen(b.undone_at)}${skipped ? ` · ${n(skipped, "item", "items")} kept because the team changed ${skipped === 1 ? "it" : "them"}` : ""}</div>` : ""}</div>
+      ${b.undone_at ? "" : `<div class="row"><button class="btn small w ${a1 || a2 ? "armed danger" : ""}" data-act="la-undo" data-id="${b.id}">${a2 ? "Yes, undo it" : a1 ? "Undo this import?" : "Undo"}</button></div>`}
+      ${a2 ? `<div class="small" style="grid-column:1/-1;color:var(--warn)">This removes the matches and teams it added and clears what it filled in. Matches a team has used since are kept. Tap “Yes, undo it” to confirm.</div>` : ""}
+    </div>`; }).join("");
+  const list = (arr, fmt) => arr.length ? `<ul class="la-list">${arr.map(x => `<li>${fmt(x)}</li>`).join("")}</ul>` : "";
+  return `<section class="panel">
+    <h3>LeagueApps</h3>
+    <p class="small muted" style="margin:0">Paste this league's LeagueApps schedule link. Refresh adds new games and fills in missing times, tables, scores and cancellations. It never duplicates or overwrites: a moved game or a different score is flagged here for you.</p>
+    <label class="f">LeagueApps schedule link<input type="text" id="la-url" class="w" maxlength="300" placeholder="e.g. outloudphilly.leagueapps.com/leagues/5108707/schedule" value="${esc(lg.la_url || "")}"></label>
+    <label class="check"><input type="checkbox" id="la-auto" ${lg.la_auto !== false ? "checked" : ""}> Update automatically every morning</label>
+    <div class="row"><button class="btn w" data-act="la-save">Save link</button>${linked ? `<span class="small muted">League ${esc(lg.la_program)} on ${esc(lg.la_site)}.leagueapps.com${lg.la_last_sync ? ` · last checked ${fmtWhen(lg.la_last_sync)}` : ""}</span>` : ""}</div>
+    ${lg.la_last_error ? `<div class="notes"><div class="e">Last refresh: ${esc(lg.la_last_error)}</div></div>` : ""}
+    ${linked ? `<div class="row">
+      <label class="f" style="margin:0">Season<select id="la-season" class="w">${d.seasons.slice().reverse().map(x => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${esc(x.name)}${x.id === lg.current_season_id ? " (current)" : ""}</option>`).join("")}</select></label>
+      <button class="btn primary w" data-act="la-refresh" ${la.busy ? "disabled" : ""}>${la.busy === "check" ? "Checking LeagueApps…" : "Refresh from LeagueApps"}</button></div>` : ""}
+    ${sm ? `<div class="la-sum">
+      <div class="eyebrow">What this refresh will do · ${esc(sm.season || "")}</div>
+      <div class="la-stats">${[["New matches", sm.matches_new], ["Scores filled", sm.scores_filled], ["Details filled", sm.details_filled], ["Cancelled", sm.cancelled], ["Flags", sm.flags.length]]
+        .map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join("")}</div>
+      ${sm.teams_new.length ? `<div class="small"><b>New teams</b> (PIN 0000, locked until a new PIN is set): ${sm.teams_new.map(esc).join(", ")}</div>` : ""}
+      ${sm.teams_linked.length ? `<details><summary class="small"><b>Teams matched to LeagueApps</b> (${sm.teams_linked.length})</summary>${list(sm.teams_linked, t => `${esc(t.app)}${t.app !== t.la ? ` ← ${esc(t.la)}` : ""}`)}</details>` : ""}
+      ${sm.new_list.length ? `<details><summary class="small"><b>New matches</b> (${sm.matches_new})</summary>${list(sm.new_list, x => `${esc(x.team)} · ${esc(fmtDay(x.date).slice(0, 2).join(" "))} vs ${esc(x.opponent || "TBD")}${x.cancelled ? " · cancelled" : x.score ? " · " + esc(x.score) : ""}`)}</details>` : ""}
+      ${sm.fill_list.length ? `<details><summary class="small"><b>Filled in</b> (${sm.fill_list.length})</summary>${list(sm.fill_list, x => `${esc(x.team)} · ${esc(fmtDay(x.date).slice(0, 2).join(" "))} vs ${esc(x.opponent || "TBD")} · ${esc(x.what.map(k => ({ official: "score", opponent: "opponent", time: "time", table: "table", cancelled: "cancelled", playoff: "playoff", date: "date" })[k] || k).join(", "))}`)}</details>` : ""}
+      ${sm.flags.length ? `<details open><summary class="small"><b>Will be flagged</b> (${sm.flags.length})</summary>${list(sm.flags, f => `${esc(f.team)} · ${({ moved: "moved", score: "different score", cancelled: "cancelled" })[f.kind]}: app ${esc(laValue(f.kind, f.app))}, LeagueApps ${esc(laValue(f.kind, f.la))}`)}</details>` : ""}
+      ${!sm.matches_new && !sm.scores_filled && !sm.details_filled && !sm.cancelled && !sm.flags.length && !sm.teams_new.length && !sm.teams_linked.length ? `<p class="small muted" style="margin:0">Everything already matches LeagueApps.</p>` : ""}
+      <div class="row"><button class="btn primary w" data-act="la-apply" ${la.busy ? "disabled" : ""}>${la.busy === "apply" ? "Applying…" : "Apply"}</button><button class="btn w" data-act="la-cancel">Cancel</button><span class="small muted">You can undo it afterwards.</span></div>
+    </div>` : ""}
+    ${flags ? `<h3 style="margin-top:6px">Needs a decision <span class="muted small">${la.flags.length}</span></h3><p class="small muted" style="margin:0">Update takes LeagueApps' version. Ignore keeps the app's, until LeagueApps changes that game again.</p>${flags}` : ""}
+    ${batches ? `<details ${S.ui.laHist ? "open" : ""}><summary><b>Import history</b> <span class="muted small">${la.batches.length}</span></summary>${batches}</details>` : ""}
+  </section>`;
+}
+async function laRefresh(apply) {
+  const lid = S.mgr.leagueId, la = S.mgr.la ||= {};
+  if (!lid || la.busy) return;
+  la.busy = apply ? "apply" : "check"; render();
+  const { data, error } = await sb.functions.invoke("match-report", { body: { action: "la_sync", leagueId: lid, seasonId: S.mgr.seasonId, apply } });
+  la.busy = null;
+  let why = data?.error; if (!data && error) { try { why = (await error.context?.json?.())?.error; } catch (e) {} why ||= error.message; }
+  if (why) { toast("LeagueApps: " + why); S.mgr.data = null; await loadMgr(lid); return; }
+  if (!apply) { la.preview = data; logEvent("leagueapps_check", S.teamId || null); return render(); }
+  la.preview = null;
+  const ap = data.applied || {};
+  toast(ap.nothing ? "Already up to date" : `Applied: ${ap.matches_created || 0} added, ${ap.matches_filled || 0} filled in${ap.teams_created ? `, ${ap.teams_created} new team${ap.teams_created === 1 ? "" : "s"}` : ""}${ap.flags ? `, ${ap.flags} flagged` : ""}`);
+  logEvent("leagueapps_apply", S.teamId || null, { added: ap.matches_created || 0, filled: ap.matches_filled || 0 });
+  await afterLaChange(lid);
+}
+async function afterLaChange(lid) {
+  S.mgr.la = {}; await loadAdminTeams(); S.mgr.data = null; await loadMgr(lid); loadLa(lid);
+  if (S.teamId) await loadTeam(S.teamId);
+  render();
+}
+
 function viewLeague() {
   const lid = S.mgr.leagueId, d = S.mgr.data;
   if (lid && (!d || d.league?.id !== lid)) { loadMgr(lid); }
@@ -2250,6 +2370,7 @@ function viewLeague() {
     ${"city" in d.league ? `<label class="f">City<input type="text" id="lg-city-${lid}" class="w" data-field="league-city" maxlength="80" placeholder="e.g. Philadelphia, PA" value="${esc(d.league.city || "")}"><span class="small muted">Gives match reports local color and match-day weather.</span></label>` : ""}
     ${"venue" in d.league ? `<label class="f">Venue<input type="text" id="lg-venue-${lid}" class="w" data-field="league-venue" maxlength="200" placeholder="e.g. 254 S. 12th St." value="${esc(d.league.venue || "")}"><span class="small muted">Where matches are played.</span></label>` : ""}
   </section>
+  ${viewLeagueApps(d, lid)}
 
   <section class="panel">
     <h3>Seasons</h3>
@@ -2636,7 +2757,7 @@ function reportData(id, raw) {
   const cleanest = cleanSort.find(r => r !== hot && r.s === cleanSort[0].s && r.g >= Math.min(2, cleanSort[0].g)) || cleanSort[0];
   // playoff outcome
   const po = !!m.playoff, round = (m.poRound || "").trim(), fmt = m.poFormat || "single", bracket = m.poBracket || "winners";
-  let tag = sc.res === "W" ? "WIN" : sc.res === "L" ? "LOSS" : sc.res === "T" ? "TIE" : "FINAL", tagTone = sc.res === "W" ? "win" : sc.res === "L" ? "loss" : "neutral", strip = null;
+  let tag = m.cancelled ? "CANCELLED" : sc.res === "W" ? "WIN" : sc.res === "L" ? "LOSS" : sc.res === "T" ? "TIE" : "FINAL", tagTone = sc.res === "W" ? "win" : sc.res === "L" ? "loss" : "neutral", strip = null;
   if (po) {
     if (sc.res === "W") { tag = /final/i.test(round) && !/semi|quarter/i.test(round) ? "CHAMPIONS" : "ADVANCES"; strip = tag === "CHAMPIONS" ? `League champions · ${fmtRec(allRec)} overall` : `${fmt === "double" ? (bracket === "elim" ? "Elimination bracket · " : "Winners bracket · ") : ""}${m.poNext ? "Next: " + m.poNext : "Moves on to the next round"}`; }
     else if (sc.res === "L") {
@@ -2668,7 +2789,8 @@ function reportData(id, raw) {
   // headline
   const g5 = games[decider];
   let headline;
-  if (m.forfeit) headline = m.forfeit === "them" ? `${team} wins by forfeit` : `A forfeit night against ${opp}`;
+  if (m.cancelled) headline = `The ${opp} match is off`;
+  else if (m.forfeit) headline = m.forfeit === "them" ? `${team} wins by forfeit` : `A forfeit night against ${opp}`;
   else if (po && tag === "CHAMPIONS") headline = `${team} are league champions`;
   else if (po && tag === "ELIMINATED") headline = decider >= 0 ? `A playoff run ends one game short` : `${opp} ends the playoff run`;
   else if (po && tag === "ADVANCES") headline = decider >= 0 ? `${team} survives a game-5 thriller` : `${team} advances past ${opp}`;
@@ -2685,7 +2807,9 @@ function reportData(id, raw) {
   const nums = gs => gs.length === 1 ? `game ${gs[0].n}` : `games ${gs.slice(0, -1).map(g => g.n).join(", ")} and ${gs[gs.length - 1].n}`;
   const won = games.filter(g => g.r === "W"), lost = games.filter(g => isLossRes(g.r));
   let s1;
-  if (m.forfeit) s1 = m.forfeit === "them" ? `${opp} couldn't field a team, so the night goes down as a win.` : `Short on players, the team took the forfeit this week.`;
+  if (m.cancelled) s1 = `This one was cancelled, so no games were played against ${opp}.`;
+  else if (sc.official && !won.length && !lost.length) s1 = `The official score is ${sc.w}–${sc.l}. Game-by-game results weren't entered for this match.`;
+  else if (m.forfeit) s1 = m.forfeit === "them" ? `${opp} couldn't field a team, so the night goes down as a win.` : `Short on players, the team took the forfeit this week.`;
   else if (sc.res === "W" && sc.l === 0) s1 = `Every pair delivered for a clean ${sc.w}–0 night, with ${pair(won[0].p)} setting the tone in game 1.`;
   else if (g5) s1 = `${comeback || (sc.res === "L" && trail) ? `After trailing ${trail ? trail.join("–") : "early"}, ` : `Level at 2–2, `}${g5.p.length ? pair(g5.p) : "the team"} ${g5.r === "W" ? "closed it out in game 5" : "came up just short in game 5"}${sc.res === "W" && won.length > 1 ? `, joining wins from ${won.filter(g => g !== g5).map(g => pair(g.p)).join(" and ")}` : ""}.`;
   else if (won.length && lost.length) s1 = `${won.map(g => pair(g.p)).join(" and ")} won ${nums(won)}, while ${opp} took ${nums(lost)}.`;
@@ -2781,7 +2905,7 @@ function reportData(id, raw) {
   ];
   const facts = {
     storylines: story, comments: comments.length ? comments : undefined,
-    lockedAt: m.lockedAt || null, team, opponent: opp, date: m.date || "", startTime: fmtTime(m.time) || undefined, table: m.table || undefined, city: (S.league?.city || "").trim() || undefined, league: S.league?.name || "", season: S.seasons[sid]?.name || "",
+    lockedAt: repStamp(m) || null, ...(m.cancelled ? { cancelled: "This match was cancelled and not played. Write about the cancellation, not a result." } : {}), team, opponent: opp, date: m.date || "", startTime: fmtTime(m.time) || undefined, table: m.table || undefined, city: (S.league?.city || "").trim() || undefined, league: S.league?.name || "", season: S.seasons[sid]?.name || "",
     score: { us: sc.w, them: sc.l }, result: { W: "win", L: "loss", T: "tie" }[sc.res] || "unfinished",
     forfeit: m.forfeit ? (m.forfeit === "them" ? "opponent forfeited" : "we forfeited") : null,
     playoff: po ? { round, format: fmt === "double" ? "double elimination" : "single elimination", bracket: fmt === "double" ? bracket : null, outcome: tag, next: m.poNext || null } : null,
@@ -2803,21 +2927,24 @@ function reportData(id, raw) {
     tiles, trends: trends.slice(0, 2), trendsLabel: po ? "Playoff run" : "Season trends", highs: highs.slice(0, 2), lows: lows.slice(0, 2),
     top: po ? `Playoffs${round ? " · " + round : ""}` : `Match report · ${isNaN(d) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`,
     sub: po ? `${fmt === "double" ? "Double" : "Single"} elimination${isNaN(d) ? "" : " · " + d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : `${S.league?.name || ""}${S.seasons[sid] ? " · " + S.seasons[sid].name : ""}`,
-    recLine: po ? `Playoffs ${fmtRec(poRec)}` : `Season ${fmtRec(regRec)}`, po, forfeit: !!m.forfeit,
+    recLine: po ? `Playoffs ${fmtRec(poRec)}` : `Season ${fmtRec(regRec)}`, po, forfeit: !!m.forfeit, cancelled: !!m.cancelled,
     facts, ai: !!ai,
     ...(ai ? { headline: ai.headline || headline, summary: ai.summary || [s1, s2].filter(Boolean).join(" "), highs: ai.highs || highs.slice(0, 2), lows: ai.lows || lows.slice(0, 2) } : {}),
   };
 }
 /* Claude's write-up for a locked match: stored in match_reports, written by the match-report Edge Function */
+// a report belongs to a locked match, or a cancelled one; it's current while that stamp hasn't changed
+const repStamp = m => m?.locked ? m.lockedAt : m?.cancelled ? m.cancelledAt : null;
 function aiReport(id) {
-  const r = S.reports?.[id], m = S.matches[id];
-  return r && m?.locked && r.locked_at === m.lockedAt ? r.data : null;
+  const r = S.reports?.[id], m = S.matches[id], st = repStamp(m);
+  return r && st && r.locked_at === st ? r.data : null;
 }
 const repPending = new Set(), repTried = new Set();
 async function requestReport(id, force) {
   const m = S.matches[id];
-  if (!m?.locked || repPending.has(id) || (!force && (aiReport(id) || repTried.has(id + ":" + m.lockedAt)))) return;
-  repPending.add(id); repTried.add(id + ":" + m.lockedAt); renderReport();
+  const st = repStamp(m);
+  if (!st || repPending.has(id) || (!force && (aiReport(id) || repTried.has(id + ":" + st)))) return;
+  repPending.add(id); repTried.add(id + ":" + st); renderReport();
   try {
     for (let i = 0; i < 40 && busy("matches/" + id); i++) await new Promise(r => setTimeout(r, 250));   // let the lock save land first
     const d = reportData(id, true);
@@ -2842,7 +2969,7 @@ function reportCardHtml(d, f = 1) {
 </div>
 <div style="flex:1;min-height:0;overflow:hidden;background:#f2f5f0;border-radius:36px;padding:30px 36px;display:flex;flex-direction:column;gap:18px">
 <div style="display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:28px">
-<div style="font-family:${F};font-weight:800;font-size:128px;line-height:.82;font-variant-numeric:tabular-nums">${d.forfeit ? "FF" : `${s1}<span style="color:#9aa79f;padding:0 10px">–</span>${s2}`}</div>
+<div style="font-family:${F};font-weight:800;font-size:128px;line-height:.82;font-variant-numeric:tabular-nums">${d.cancelled ? `<span style="color:#9aa79f">—</span>` : d.forfeit ? "FF" : `${s1}<span style="color:#9aa79f;padding:0 10px">–</span>${s2}`}</div>
 <div style="display:flex;flex-direction:column;gap:10px;min-width:0"><div style="font-family:${F};font-weight:800;font-size:58px;line-height:.95;text-transform:uppercase;overflow-wrap:anywhere">${e(d.team)}</div><div style="font-family:${F};font-weight:700;font-size:38px;line-height:1;text-transform:uppercase;color:#3f4d45">vs ${e(d.opp)}</div>
 <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><span style="background:${tagBg};color:#fff;font-family:${M};font-weight:700;font-size:26px;letter-spacing:.12em;padding:6px 16px;border-radius:8px">${e(d.tag)}</span><span style="font-size:26px;font-weight:600;color:#3f4d45">${e(d.recLine)}</span></div></div>
 </div>
@@ -3187,7 +3314,39 @@ document.addEventListener("click", e => {
   if (a === "imp-run") { importRun(); return; }
   if (a === "report-page") { const tr = $("#report .rp-track"); if (tr) tr.scrollTo({ left: +b.dataset.v * tr.clientWidth, behavior: "smooth" }); return; }
   if (a === "report-open") { logEvent("report_view", S.teamId, { match: b.dataset.id }); S.ui.reportPage = 0; S.ui.report = b.dataset.id; renderReport(); if (S.canWrite) requestReport(b.dataset.id); return; }
-  if (a === "preview-rewrite") { if (isAdmin()) requestPreview(b.dataset.id, true); return; }
+  if (a === "la-save") {
+    const lid = S.mgr.leagueId; if (!lid) return;
+    sb.rpc("set_leagueapps", { p_league: lid, p_url: $("#la-url").value.trim(), p_auto: $("#la-auto").checked }).then(async ({ error }) => {
+      if (error) return toast(errMsg(error));
+      toast("LeagueApps link saved"); S.mgr.data = null; await loadMgr(lid);
+    });
+    return;
+  }
+  if (a === "la-refresh") { const v = $("#la-season")?.value; if (v) S.mgr.seasonId = v; laRefresh(false); return; }
+  if (a === "la-apply") { laRefresh(true); return; }
+  if (a === "la-cancel") { if (S.mgr.la) S.mgr.la.preview = null; render(); return; }
+  if (a === "la-flag") {
+    const id = b.dataset.id, v = b.dataset.v, lid = S.mgr.leagueId;
+    sb.rpc("resolve_flag", { p_flag: id, p_action: v }).then(async ({ error }) => { if (error) return toast(errMsg(error)); toast(v === "update" ? "Updated from LeagueApps" : "Ignored"); await afterLaChange(lid); });
+    return;
+  }
+  if (a === "la-undo") {
+    const id = b.dataset.id, lid = S.mgr.leagueId;
+    // double confirmation: Undo → "Undo this import?" → "Yes, undo it"
+    if (S.ui.armed === "undo1-" + id) { S.ui.armed = "undo2-" + id; clearTimeout(arm.t); arm.t = setTimeout(() => { if (S.ui.armed === "undo2-" + id) { S.ui.armed = null; render(); } }, 8000); render(); return; }
+    if (S.ui.armed !== "undo2-" + id) { arm("undo1-" + id); return; }
+    S.ui.armed = null; S.ui.laHist = true;
+    sb.rpc("undo_import", { p_batch: id }).then(async ({ data, error }) => {
+      if (error) return toast(errMsg(error));
+      const k = data?.skipped?.length || 0;
+      if (!data) return toast("Undone");
+      toast(`Undone: ${data.matches_removed} removed, ${data.matches_restored} restored${data.teams_removed ? `, ${data.teams_removed} team${data.teams_removed === 1 ? "" : "s"} removed` : ""}${k ? ` · ${k} kept (used since)` : ""}`);
+      await afterLaChange(lid);
+    });
+    return;
+  }
+  if (a === "preview-rewrite") { if (!isAdmin()) return; const cur = previewState(b.dataset.id).current; prevTried.clear(); requestPreview(b.dataset.id, cur); return; }
+  if (a === "season-write") { if (isLeagueRole()) requestSeasonSummary(b.dataset.id); return; }
   if (a === "season-rewrite") { if (isAdmin()) requestSeasonSummary(b.dataset.id, true); return; }
   if (a === "season-history") { S.ui.seasonHist = S.ui.seasonHist === b.dataset.id ? null : b.dataset.id; render(); return; }
   if (a === "report-rewrite") { if (S.ui.report && isAdmin()) requestReport(S.ui.report, true); return; }
