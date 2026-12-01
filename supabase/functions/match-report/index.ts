@@ -286,8 +286,10 @@ function laSide(chunk: string): LaSide | null {
   const sc = pick(chunk, /<strong class="score">([\s\S]*?)<\/strong>/);
   return { id: a[1], name: unent(a[2]), score: /^\d+$/.test(sc) ? Number(sc) : null, winner: /class="[^"]*\bwinner\b/.test(chunk) };
 }
-function parseLeagueApps(html: string): LaGame[] {
+function parseLeagueApps(raw: string): LaGame[] {
   const out: LaGame[] = [];
+  // LeagueApps' markup breaks lines inside tags (<strong\n class="score">); collapse all whitespace first
+  const html = raw.replace(/\s+/g, " ").replace(/<(\w+) +/g, "<$1 ").replace(/ +>/g, ">");
   // weeks carry the year ("Week 1 Thu, Oct 8 - Thu, Oct 8 2026"); games carry "Thu, Oct 8"
   const weeks = html.split(/<h4 class="schedule-week"/).slice(1);
   for (const wk of weeks) {
