@@ -13,6 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest?v=27">
 <meta name="apple-mobile-web-app-title" content="Scratch Sheet">
 <!-- Changelog
+  v78 2026-12-01: Seasons are independent (no team carry-over); LeagueApps link per season, daily update for the current season only, stopping 3 weeks after its last game. New Standings tab: full/division standings worked out in the app (W–L–T, pct, matches behind, games record, game %, diff, streak, last 5, movement per round), result conflicts for league admins to settle, divisions set on the League tab, and a per-team Claude standings update. Season updates and previews now know the standings. Needs migration 018, the standings prompt SQL and the updated match-report function.
   v77 2026-12-01: League tab: LeagueApps schedule sync (link, Refresh with summary + Apply, daily auto-update, flags with Update/Ignore, undoable import history incl. Excel). Official scores and cancelled matches. Claude previews and season updates write themselves only for the team's own users; league/site admins get Write buttons. Needs migration 017, the daily-job SQL, the prompt update and the updated match-report function.
   v76 2026-12-01: Upcoming match cards get a Claude-written preview / pep talk (head-to-head history, form, who to watch). Written once per card, refreshed only after another match is locked. Needs migration 016 and the updated match-report function.
   v75 2026-11-12: Season update: tells Claude the season stage (first match, early, mid, final stretch, playoffs, over) so early updates react to the start.
@@ -274,6 +275,23 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .pill.cx,.res.cx{background:color-mix(in srgb,var(--muted) 18%,transparent);color:var(--muted);text-decoration:none}
 .off-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-left:5px;vertical-align:middle;opacity:.7}
 .mprev-empty{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.div-f input{max-width:220px}
+@media (max-width:640px){.std-wrap::before{content:attr(data-hint);display:block;padding:0 16px 6px;font-size:11.5px;color:var(--muted);text-align:right}}
+.std-seg{display:inline-grid;grid-template-columns:1fr 1fr;margin-bottom:10px}
+.std-seg button[aria-pressed="true"]{background:var(--cloth);color:#fff}
+.std-panel{padding-left:0;padding-right:0}
+.std-panel h3{padding:0 16px}
+.std-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table.std{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+table.std th,table.std td{padding:8px 8px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line)}
+table.std th{font:600 11px var(--f-mono,ui-monospace);text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+table.std .c-tm{text-align:left;position:sticky;left:0;background:var(--surface);max-width:150px;overflow:hidden;text-overflow:ellipsis}
+table.std .c-rk{text-align:left;padding-left:16px;width:1%}
+table.std tr.me td{background:color-mix(in srgb,var(--cloth) 10%,var(--surface));font-weight:700}
+.mv{display:inline-block;min-width:22px;margin-left:4px;font-size:10.5px;color:var(--muted);text-align:left}
+.mv.up{color:#1d7a40}.mv.dn{color:#8c2a3c}
+i.l5{display:inline-block;width:16px;height:16px;line-height:16px;margin-left:2px;border-radius:4px;font:700 10px/16px var(--f-body);text-align:center;color:#fff;font-style:normal;background:#9aa79f}
+i.l5.W{background:#1d7a40}i.l5.L{background:#8c2a3c}
 .la-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:6px}
 .la-stats>div{display:grid;gap:2px;padding:8px 10px;border-radius:10px;background:var(--surface-2,color-mix(in srgb,var(--line) 35%,transparent))}
 .la-stats b{font:700 20px/1 var(--f-body)}
@@ -471,7 +489,8 @@ fieldset.lockable:disabled .seg button[aria-pressed="true"]{opacity:1}
   nav{position:fixed;left:0;right:0;bottom:0;z-index:5;margin:0;background:var(--surface);border-top:1px solid var(--line);border-bottom:0;display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:0;overflow:visible;
     padding:0 max(4px,env(safe-area-inset-right,0px)) env(safe-area-inset-bottom,0px) max(4px,env(safe-area-inset-left,0px))}
   nav button{border-bottom:0;border-top:3px solid transparent;padding:10px 2px;font-size:13px;min-height:56px;min-width:0;white-space:normal;line-height:1.15;overflow-wrap:anywhere}
-  nav[style*="--n:6"] button,nav[style*="--n:7"] button{font-size:12px}
+  nav[style*="--n:6"] button{font-size:12px}
+  nav[style*="--n:7"] button{font-size:10.5px;letter-spacing:-.01em;overflow-wrap:normal;padding:10px 0}
   nav button[aria-current="true"]{border-top-color:var(--cloth);border-bottom:0}
   nav button.push{margin-left:0}
   main{padding-block:16px calc(96px + env(safe-area-inset-bottom,0px));gap:16px}
@@ -783,7 +802,7 @@ async function loadTeam(teamId) {
   if (repChan) { sb.removeChannel(repChan); repChan = null; }
   if (sumChan) { sb.removeChannel(sumChan); sumChan = null; }
   if (prevChan) { sb.removeChannel(prevChan); prevChan = null; }
-  S.teamId = teamId; S.seasons = {}; S.matches = {}; S.reports = {}; S.seasonSums = {}; S.previews = {}; S.view.matchId = null; S.pinDefault = false;
+  S.teamId = teamId; S.seasons = {}; S.matches = {}; S.reports = {}; S.seasonSums = {}; S.previews = {}; S.stdSums = {}; S.stand = null; S.view.matchId = null; S.pinDefault = false;
   touchDevice(teamId);
   sb.rpc("team_pin_is_default", { p_team: teamId }).then(({ data }) => { if (S.teamId === teamId && data === true) { S.pinDefault = true; render(); } });
   S.loaded = { team: false, seasons: false, matches: false, rules: false }; render();
@@ -796,6 +815,7 @@ async function loadTeam(teamId) {
   ]);
   (ma.data || []).forEach(r => S.matches[r.id] = r.data);
   sb.from("match_previews").select("match_id,as_of,data,updated_at").eq("team_id", teamId).then(({ data, error }) => { if (S.teamId !== teamId) return; (data || []).forEach(r => S.previews[r.match_id] = r); S.previews._loaded = !error; if (S.view.tab === "matches") render(); });
+  sb.from("standings_summaries").select("season_id,round_key,data,updated_at").eq("team_id", teamId).then(({ data, error }) => { if (S.teamId !== teamId) return; (data || []).forEach(r => S.stdSums[r.season_id] = r); S.stdSums._loaded = !error; if (S.view.tab === "table") render(); });
   sb.from("season_summaries").select("season_id,as_of,data,history,updated_at").eq("team_id", teamId).then(({ data }) => { if (S.teamId !== teamId) return; (data || []).forEach(r => S.seasonSums[r.season_id] = r); S.seasonSums._loaded = true; if (S.view.tab === "standings") render(); });
   sb.from("match_reports").select("match_id,locked_at,data").eq("team_id", teamId).then(({ data }) => { (data || []).forEach(r => S.reports[r.match_id] = r); if (data?.length) { render(); renderReport(); } });
   S.league = lg.data || { name: "", current_season_id: null };
@@ -837,6 +857,10 @@ async function loadTeam(teamId) {
     .on("postgres_changes", { event: "*", schema: "public", table: "season_summaries", filter: `team_id=eq.${teamId}` }, p => {
       if (p.eventType === "DELETE") delete S.seasonSums[p.old?.season_id]; else if (p.new?.season_id) S.seasonSums[p.new.season_id] = p.new;
       if (S.view.tab === "standings") render();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "standings_summaries", filter: `team_id=eq.${teamId}` }, p => {
+      if (p.new?.season_id) S.stdSums[p.new.season_id] = p.new;
+      if (S.view.tab === "table") render();
     })
     .subscribe();
   // upcoming-match previews
@@ -951,7 +975,7 @@ function deviceKind() {
 const logEvent = (type, team, meta) => { try { sb.rpc("log_event", { p_type: type, p_team: team || null, p_device: deviceId(), p_meta: meta || {} }).then(() => {}, () => {}); } catch (e) {} };
 
 /* ---------- Home Screen install + fresh versions ---------- */
-const APP_VERSION = "v77";   // bump with each release; open apps compare it with the live page and offer a reload
+const APP_VERSION = "v78";   // bump with each release; open apps compare it with the live page and offer a reload
 let installEvt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (S.phase === "app") render(); });
 window.addEventListener("appinstalled", () => { logEvent("installed", S.teamId); installEvt = null; S.installed = true; if (S.phase === "app") render(); toast("Added to your Home Screen."); });
@@ -1024,7 +1048,8 @@ function render() {
   const sid = curSeasonId(), s = S.seasons[sid];
   const rec = sid ? seasonMatches(sid).map(score).reduce((a, x) => (x.res && a[x.res]++, a), { W:0, L:0, T:0 }) : null;
   const seasons = seasonList();
-  const tabs = [["matches","Matches"],["standings","Stats"]];
+  const tabs = [["matches","Matches"],["standings","Stats"],["table","Standings"]];
+  if (S.teamId && sid && (S.stand?.sid !== sid || !S.stand?.at) && S.stand?.loading !== sid) setTimeout(() => loadStandings(sid), 0);
   if (isAdmin() && S.teamId) tabs.push(["admin","Team admin"]);
   if (isLeagueRole()) tabs.push(["league","League"]);
   if (S.role === "owner") tabs.push(["site","Site"]);
@@ -1044,7 +1069,7 @@ function render() {
   <main>
     ${S.pinDefault && S.teamId && !["league", "rules", "site"].includes(S.view.tab) ? viewPinGate() : ""}
     <div class="${S.pinDefault && S.teamId && !["league", "rules", "site"].includes(S.view.tab) ? "pin-locked" : ""}" style="display:contents">
-    ${S.view.tab === "site" ? viewSite() : S.view.tab === "league" ? viewLeague() : S.view.tab === "rules" ? viewRules() : !S.teamId ? `<div class="panel empty"><p>Create a league and its first team on the League tab.</p></div>` : S.view.tab === "admin" ? viewAdmin() : S.view.tab === "rules" ? viewRules() : !s ? viewNoSeason() : S.view.tab === "standings" ? viewStandings(sid) : S.view.matchId && S.matches[S.view.matchId] ? viewMatch(S.view.matchId) : viewMatches(sid)}
+    ${S.view.tab === "site" ? viewSite() : S.view.tab === "league" ? viewLeague() : S.view.tab === "rules" ? viewRules() : !S.teamId ? `<div class="panel empty"><p>Create a league and its first team on the League tab.</p></div>` : S.view.tab === "admin" ? viewAdmin() : S.view.tab === "rules" ? viewRules() : !s ? viewNoSeason() : S.view.tab === "standings" ? viewStandings(sid) : S.view.tab === "table" ? viewTable(sid) : S.view.matchId && S.matches[S.view.matchId] ? viewMatch(S.view.matchId) : viewMatches(sid)}
     </div>
   </main>`;
   renderLayer();
@@ -1096,7 +1121,7 @@ function previewFacts(id) {
   const name = pid => pName(sid, pid, m).replace(/ \(sub\)$/, "");
   // every locked match against this opponent, any season
   const k = oppKey(m.opponent);
-  const h2h = k ? Object.entries(S.matches).filter(([, x]) => x.locked && oppKey(x.opponent) === k).map(([mid, x]) => ({ mid, x })).sort((a, b) => (a.x.date || "").localeCompare(b.x.date || "")) : [];
+  const h2h = k ? Object.entries(S.matches).filter(([, x]) => x.locked && x.seasonId === sid && oppKey(x.opponent) === k).map(([mid, x]) => ({ mid, x })).sort((a, b) => (a.x.date || "").localeCompare(b.x.date || "")) : [];
   const h2hPlayers = {};
   h2h.forEach(({ x }) => (x.games || []).forEach(g => (g.p || []).filter(Boolean).forEach(pid => { if (g.result !== "W" && !isLossRes(g.result)) return; const r = h2hPlayers[pid] ||= { name: pName(x.seasonId, pid, x).replace(/ \(sub\)$/, ""), won: 0, lost: 0 }; g.result === "W" ? r.won++ : r.lost++; })));
   const present = (m.roster || []).map(name);
@@ -1113,7 +1138,8 @@ function previewFacts(id) {
       ourPlayers: Object.values(h2hPlayers).sort((a, b) => b.won - a.won).slice(0, 5) } : "first meeting",
     checkedIn: present.length ? present : undefined, lineup: pairs.length ? pairs : undefined,
     team: sf.team, league: sf.league, season: sf.season, city: sf.city, stage: sf.stage, matchesPlayed: sf.matchesPlayed,
-    record: sf.record, streak: sf.streak, lastMatch: sf.latestMatch, trend: sf.trend, players: sf.players, pairs: sf.pairs, playoffStatus: sf.playoffStatus,
+    record: sf.record, streak: sf.streak, lastMatch: sf.latestMatch, standings: sf.standings,
+    opponentStanding: (() => { const aa = standingsAll(); const o = aa?.now.full.find(x => stKey(x.name) === stKey(m.opponent)); return o && o.mp ? { rank: o.rank, of: aa.now.full.length, record: `${o.W}–${o.L}${o.T ? "–" + o.T : ""}`, gamesRecord: `${o.gw}–${o.gl}`, division: o.division || undefined, streak: o.streak || undefined } : undefined; })(), trend: sf.trend, players: sf.players, pairs: sf.pairs, playoffStatus: sf.playoffStatus,
     recentNotes: sf.recentNotes,
   };
 }
@@ -1646,6 +1672,7 @@ function seasonFacts(sid) {
     teamErrors: { total: ms.reduce((a, m) => a + (m.scratches || []).length, 0), perMatch: ms.length ? +(ms.reduce((a, m) => a + (m.scratches || []).length, 0) / ms.length).toFixed(1) : 0 },
     players, pairs: pairList.slice(0, 4),
     upcoming: { matchesLeft: upcoming.length, next: upcoming[0] ? { date: upcoming[0].date || "", opponent: upcoming[0].opponent || "TBD", playoff: upcoming[0].playoff ? (upcoming[0].poRound || "playoffs") : undefined } : null, nextIsToday: upcoming[0]?.date === today || undefined },
+    standings: standingFor(S.teamId) || undefined,
     playoffStatus: champs ? "won the league championship" : elim ? "eliminated from the playoffs; season over" : po.length ? "alive in the playoffs" : null,
     recentNotes: notes.length ? notes : undefined,
   };
@@ -1681,6 +1708,195 @@ function viewSeasonSummary(sid) {
     <div class="row spread"><span class="small muted">Written by Claude${when ? " · " + when : ""}</span><span class="row">${hist.length ? `<button class="btn small ghost" data-act="season-history" data-id="${esc(sid)}">${open ? "Hide earlier" : `Earlier (${hist.length})`}</button>` : ""}${isAdmin() && !busyNow ? `<button class="btn small" data-act="season-rewrite" data-id="${esc(sid)}" title="Have Claude write a fresh take">${stale ? "Update" : "Rewrite"}</button>` : ""}</span></div>
     ${open ? `<div class="season-hist">${hist.map(h => `<div class="season-old"><div class="small muted">After ${h.data.matches || "?"} match${h.data.matches === 1 ? "" : "es"}${h.data.record ? " · " + esc(h.data.record) : ""}${h.at ? " · " + new Date(h.at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : ""}</div>${h.data.headline ? `<b>${esc(h.data.headline)}</b>` : ""}<p>${esc(h.data.summary)}</p></div>`).join("")}</div>` : ""}
   </section>`;
+}
+
+/* ---------- league standings (Standings tab) ---------- */
+// Worked out in the app from every team's results this season (season_standings gives scores only, no
+// lineups), so it works with or without LeagueApps. A match counts once it's locked, has an official score
+// or a forfeit. When two teams entered the same match differently it's left out until a league admin settles it.
+// Order: match win % (a tie is half a win), then games won (OLS rules: individual games break ties).
+const stKey = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/&/g, " and ").replace(/^\s*the\s+/, "").replace(/[^a-z0-9]/g, "");
+async function loadStandings(sid, force) {
+  const st = S.stand ||= {};
+  if (!sid || (!force && st.sid === sid && st.at && Date.now() - st.at < 60000) || st.loading === sid) return;
+  st.loading = sid;
+  const { data, error } = await sb.rpc("season_standings", { p_season: sid });
+  st.loading = null;
+  if (curSeasonId() !== sid && S.view.tab !== "league") return;
+  st.sid = sid; st.at = Date.now(); st.data = error ? null : data;
+  st.err = error ? (/season_standings/.test(errMsg(error)) ? "The database is missing update 018. In Supabase → SQL Editor, run supabase/migrations/018_seasons_standings.sql, then reload." : errMsg(error)) : null;
+  st.calc = null;
+  if (S.view.tab === "table" || S.view.tab === "standings") render();
+}
+function standingsCalc(data) {
+  const teams = data.teams || [], byId = Object.fromEntries(teams.map(t => [t.id, t]));
+  const laTeam = Object.fromEntries(teams.filter(t => t.la).map(t => [t.la, t.id]));
+  const keyTeam = {}; teams.forEach(t => keyTeam[stKey(t.name)] = t.id);
+  const oppOf = m => {
+    if (m.la_opp && laTeam[m.la_opp]) return laTeam[m.la_opp];
+    const k = stKey(m.opponent); if (!k) return null;
+    if (keyTeam[k] && keyTeam[k] !== m.team) return keyTeam[k];
+    let best = null, bs = 0;
+    for (const t of teams) { if (t.id === m.team) continue; const s = schSim(m.opponent || "", t.name).score; if (s > bs) { bs = s; best = t.id; } }
+    return bs >= 0.85 ? best : null;
+  };
+  // each team's view of each match: its result if it's final
+  const persp = (data.matches || []).filter(m => !m.playoff && byId[m.team]).map(m => {
+    const o = m.official, useO = o && (o.override || (!m.w && !m.l && !m.forfeit));
+    let w = useO ? Number(o.w) || 0 : m.w, l = useO ? Number(o.l) || 0 : m.l, res = "";
+    if (m.forfeit) res = m.forfeit === "us" ? "L" : "W";
+    else if (useO || m.locked) res = w > l ? "W" : l > w ? "L" : "T";
+    return { ...m, opp: oppOf(m), w, l, res, final: !m.cancelled && !!(useO || m.locked || m.forfeit), off: !!useO };
+  });
+  // the same match from both sides: LeagueApps game id, or date + the two teams (+ order that night)
+  const n = {}, groups = {};
+  persp.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || "")).forEach(p => {
+    let k = p.la_game ? "g" + p.la_game : null;
+    if (!k) { const pair = [p.team, p.opp || stKey(p.opponent)].sort().join("|"), base = (p.date || "") + "|" + pair; n[base + p.team] = (n[base + p.team] || 0) + 1; k = base + "|" + n[base + p.team]; }
+    (groups[k] ||= []).push(p); p.key = k;
+  });
+  const games = [], conflicts = [];
+  for (const [k, ps] of Object.entries(groups)) {
+    const fin = ps.filter(p => p.final), cx = ps.some(p => p.cancelled);
+    const any = ps[0];
+    const g = { key: k, date: any.date || "", time: any.time || "", a: any.team, b: any.opp || ps.find(p => p !== any)?.team || null, cancelled: cx && !fin.length };
+    if (!fin.length) { games.push({ ...g, final: false }); continue; }
+    let pick = fin.length === 1 ? fin[0] : null;
+    if (fin.length > 1) {
+      const [p, q] = fin, mirrored = p.w === q.l && p.l === q.w && (p.res === "T" ? q.res === "T" : p.res !== q.res);
+      if (mirrored) pick = p;
+      else if (p.off !== q.off) pick = p.off ? p : q;
+      else { conflicts.push({ key: k, date: g.date, sides: fin.map(x => ({ team: x.team, match: x.id, w: x.w, l: x.l, res: x.res })) }); games.push({ ...g, final: false, conflict: true }); continue; }
+    }
+    const opp = pick.opp || fin.find(x => x !== pick)?.team || null;
+    games.push({ ...g, a: pick.team, b: opp, final: true, aw: pick.w, al: pick.l, ares: pick.res });
+  }
+  return { teams, byId, games, conflicts };
+}
+// rounds: league nights; tournament days (a team playing 3+ times that day) count each time slot as a round
+function standingsRounds(calc) {
+  const today = todayISO(), per = {}, perTeamDay = {};
+  calc.games.forEach(g => { [g.a, g.b].filter(Boolean).forEach(t => perTeamDay[g.date + t] = (perTeamDay[g.date + t] || 0) + 1); });
+  const tourney = new Set(Object.entries(perTeamDay).filter(([, c]) => c >= 3).map(([k]) => k.slice(0, 10)));
+  calc.games.forEach(g => { if (!g.date) return; const k = tourney.has(g.date) ? g.date + "@" + (g.time || "") : g.date; (per[k] ||= []).push(g); g.round = k; });
+  return Object.keys(per).sort().map(k => ({ key: k, games: per[k], done: per[k].every(g => g.final || g.cancelled) || k.slice(0, 10) < today, any: per[k].some(g => g.final),
+    label: (() => { const [d, t] = k.split("@"); const dd = new Date(d + "T12:00"); return dd.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + (t ? " · " + fmtTime(t) : ""); })() }));
+}
+function standingsTable(calc, uptoKey, division) {
+  const rows = {};
+  calc.teams.filter(t => division == null || (t.division || "") === division).forEach(t => rows[t.id] = { id: t.id, name: t.name, division: t.division || "", mp: 0, W: 0, L: 0, T: 0, gw: 0, gl: 0, seq: [] });
+  calc.games.filter(g => g.final && (!uptoKey || (g.round || "") <= uptoKey)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).forEach(g => {
+    const side = (t, w, l, res) => { const r = rows[t]; if (!r) return; r.mp++; r[res]++; r.gw += w; r.gl += l; r.seq.push(res); };
+    side(g.a, g.aw, g.al, g.ares);
+    if (g.b) side(g.b, g.al, g.aw, g.ares === "W" ? "L" : g.ares === "L" ? "W" : "T");
+  });
+  const list = Object.values(rows).map(r => {
+    let s = 0; const last = r.seq[r.seq.length - 1]; for (let i = r.seq.length - 1; i >= 0 && r.seq[i] === last; i--) s++;
+    return { ...r, pct: r.mp ? (r.W + r.T / 2) / r.mp : 0, gpct: r.gw + r.gl ? r.gw / (r.gw + r.gl) : 0, diff: r.gw - r.gl, streak: last ? last + s : "", last5: r.seq.slice(-5) };
+  }).sort((a, b) => b.pct - a.pct || b.gw - a.gw || b.diff - a.diff || a.name.localeCompare(b.name));
+  const lead = list[0];
+  list.forEach((r, i) => { r.rank = i && r.pct === list[i - 1].pct && r.gw === list[i - 1].gw && r.diff === list[i - 1].diff ? list[i - 1].rank : i + 1; r.mb = lead ? ((lead.W - r.W) + (r.L - lead.L)) / 2 : 0; });
+  return list;
+}
+// everything the tab, Claude and the season facts need, cached per data load
+function standingsAll() {
+  const st = S.stand; if (!st?.data) return null;
+  if (st.calc) return st.calc;
+  const calc = standingsCalc(st.data), rounds = standingsRounds(calc);
+  const doneR = rounds.filter(r => r.done && r.any), cur = doneR[doneR.length - 1] || null, prevR = doneR[doneR.length - 2] || null;
+  const divisions = [...new Set(calc.teams.map(t => t.division || "").filter(Boolean))].sort();
+  const make = upto => ({ full: standingsTable(calc, upto, null), divs: Object.fromEntries(divisions.map(d => [d, standingsTable(calc, upto, d)])) });
+  const now = make(null), before = prevR ? make(prevR.key) : null, after = cur ? make(cur.key) : null;
+  // movement: the last completed round against the one before it
+  const move = (tbl, aTbl, bTbl) => tbl.forEach(r => { const x = aTbl?.find(y => y.id === r.id), p = bTbl?.find(y => y.id === r.id); r.move = x && p && p.mp ? p.rank - x.rank : 0; });
+  move(now.full, after?.full, before?.full); divisions.forEach(d => move(now.divs[d], after?.divs[d], before?.divs[d]));
+  st.calc = { ...calc, rounds, cur, prevR, divisions, now };
+  return st.calc;
+}
+// a team's place, for Claude (season updates, previews, standings summary)
+function standingFor(teamId) {
+  const a = standingsAll(); if (!a) return null;
+  const full = a.now.full, r = full.find(x => x.id === teamId); if (!r || !r.mp) return null;
+  const div = r.division ? a.now.divs[r.division] : null, dr = div?.find(x => x.id === teamId);
+  const fmt = x => `${x.W}–${x.L}${x.T ? "–" + x.T : ""}`;
+  return { rank: r.rank, of: full.length, record: fmt(r), gamesRecord: `${r.gw}–${r.gl}`, matchesBehindLeader: r.mb, leader: full[0]?.id === teamId ? "us" : full[0]?.name,
+    ...(dr ? { division: r.division, divisionRank: dr.rank, divisionOf: div.length, divisionMatchesBehind: dr.mb, divisionLeader: div[0]?.id === teamId ? "us" : div[0]?.name } : {}),
+    movedThisRound: r.move > 0 ? `up ${r.move}` : r.move < 0 ? `down ${-r.move}` : "no change", streak: r.streak || undefined };
+}
+// per-team Claude standings summary: written when the team's own members open Standings after a round
+const stdPending = new Set(), stdTried = new Set();
+function standingsFacts(teamId) {
+  const a = standingsAll(); if (!a?.cur) return null;
+  const me = standingFor(teamId); if (!me) return null;
+  const tbl = me.division ? a.now.divs[me.division] : a.now.full, i = tbl.findIndex(x => x.id === teamId);
+  const row = x => ({ rank: x.rank, team: x.id === teamId ? `${x.name} (us)` : x.name, record: `${x.W}–${x.L}${x.T ? "–" + x.T : ""}`, games: `${x.gw}–${x.gl}`, behind: x.mb, moved: x.move || 0, streak: x.streak || undefined });
+  const next = seasonMatches(curSeasonId()).filter(m => isUpcoming(m) && !m.cancelled).sort((x, y) => (x.date || "").localeCompare(y.date || ""))[0];
+  const nextOpp = next && a.now.full.find(x => stKey(x.name) === stKey(next.opponent));
+  return {
+    team: S.team.name, league: S.league?.name || "", season: S.seasons[curSeasonId()]?.name || "",
+    round: { label: a.cur.label, completedRounds: a.rounds.filter(r => r.done && r.any).length, roundsLeft: a.rounds.filter(r => !r.done).length },
+    us: { ...me },
+    table: (me.division ? `${me.division} division` : "full league") + " standings",
+    top: tbl.slice(0, 3).map(row), aroundUs: tbl.slice(Math.max(0, i - 2), i + 3).map(row),
+    biggestMovers: a.now.full.filter(x => x.move).sort((x, y) => Math.abs(y.move) - Math.abs(x.move)).slice(0, 3).map(row),
+    next: next ? { opponent: next.opponent || "TBD", date: next.date || "", opponentStanding: nextOpp ? row(nextOpp) : undefined } : undefined,
+  };
+}
+async function requestStandingsSummary(force) {
+  const sid = curSeasonId(), a = standingsAll(); if (!sid || !a?.cur || !S.teamId || stdPending.has(sid)) return;
+  const cur = S.stdSums?.[sid], key = sid + ":" + a.cur.key;
+  if (!force && ((cur && cur.round_key === a.cur.key) || stdTried.has(key))) return;
+  const facts = standingsFacts(S.teamId); if (!facts) return;
+  stdPending.add(sid); stdTried.add(key); render();
+  try {
+    const { data, error } = await sb.functions.invoke("match-report", { body: { action: "standings", teamId: S.teamId, seasonId: sid, roundKey: a.cur.key, force: !!force, facts } });
+    if (data?.summary) (S.stdSums ||= {})[sid] = data.summary;
+    else if (force) { let why = data?.error; try { why ||= (await error?.context?.json?.())?.error; } catch (e) {} toast("Standings update: " + (why || error?.message || "Claude couldn't be reached")); }
+  } catch (e) { if (force) toast("Standings update: Claude couldn't be reached."); }
+  stdPending.delete(sid); render();
+}
+function viewStandingsSummary(a, sid) {
+  if (!S.teamId || !a.cur || !standingFor(S.teamId)) return "";
+  const cur = S.stdSums?.[sid], busyNow = stdPending.has(sid), current = cur && cur.round_key === a.cur.key;
+  if (!current && S.stdSums?._loaded && S.canWrite && !isLeagueRole()) setTimeout(() => requestStandingsSummary(), 0);
+  if (!cur?.data?.summary) return busyNow ? `<section class="panel season-sum"><div class="eyebrow">Where we stand</div><p class="small muted rp-writing" style="margin:0">Claude is reading the table…</p></section>`
+    : isLeagueRole() ? `<section class="panel season-sum"><div class="row spread"><span class="small muted">No standings update for ${esc(S.team.name)} yet. It's written when the team opens Standings.</span><button class="btn small" data-act="std-write">Write update</button></div></section>` : "";
+  const d = cur.data;
+  return `<section class="panel season-sum">
+    <div class="eyebrow">Where we stand${d.round ? " · after " + esc(d.round) : ""}${!current ? (busyNow ? ` · <span class="rp-writing">updating…</span>` : " · out of date") : ""}</div>
+    ${d.headline ? `<h3 class="season-head">${esc(d.headline)}</h3>` : ""}
+    <p class="season-text">${esc(d.summary)}</p>
+    <div class="row spread"><span class="small muted">Written by Claude</span>${isAdmin() && !busyNow ? `<button class="btn small" data-act="std-write" data-force="${current ? 1 : ""}">${current ? "Rewrite" : "Update"}</button>` : ""}</div>
+  </section>`;
+}
+function viewTable(sid) {
+  const st = S.stand || {};
+  if (st.sid !== sid || !st.at || Date.now() - st.at > 60000) loadStandings(sid);
+  if (st.err && st.sid === sid) return `<h2>Standings</h2><div class="panel"><div class="notes"><div class="e">${esc(st.err)}</div></div></div>`;
+  const a = st.sid === sid ? standingsAll() : null;
+  if (!a) return `<h2>Standings</h2><div class="panel"><p class="muted" style="margin:0">Loading standings…</p></div>`;
+  const mode = a.divisions.length && S.ui.stdMode !== "full" ? "div" : "full";
+  const me = S.teamId;
+  const arrow = m => m > 0 ? `<span class="mv up" title="Up ${m}">▲${m}</span>` : m < 0 ? `<span class="mv dn" title="Down ${-m}">▼${-m}</span>` : `<span class="mv">–</span>`;
+  const pct = x => x.toFixed(3).replace(/^0/, "");
+  const chip = r => `<i class="l5 ${r}">${r}</i>`;
+  const table = (rows, title) => `<section class="panel std-panel">${title ? `<h3>${esc(title)}</h3>` : ""}
+    <div class="std-wrap" data-hint="Swipe for more →"><table class="std"><thead><tr><th class="c-rk">#</th><th class="c-tm">Team</th><th>W–L–T</th><th>Pct</th><th title="Matches behind the leader">MB</th><th title="Total games won–lost">Games</th><th title="Game win %">G%</th><th title="Game differential">Diff</th><th>Strk</th><th>Last 5</th></tr></thead><tbody>
+    ${rows.map(r => `<tr class="${r.id === me ? "me" : ""}"><td class="c-rk">${r.rank}${arrow(r.move)}</td><td class="c-tm">${esc(r.name)}</td><td>${r.W}–${r.L}–${r.T}</td><td>${r.mp ? pct(r.pct) : "—"}</td><td>${r.mb ? (r.mb % 1 ? r.mb.toFixed(1) : r.mb) : "—"}</td><td>${r.gw}–${r.gl}</td><td>${r.gw + r.gl ? pct(r.gpct) : "—"}</td><td>${r.diff > 0 ? "+" + r.diff : r.diff}</td><td>${r.streak || "—"}</td><td class="c-l5">${r.last5.map(chip).join("") || "—"}</td></tr>`).join("")}
+    </tbody></table></div></section>`;
+  const conflicts = isLeagueRole() && a.conflicts.length ? `<section class="panel"><h3>Results that don't match <span class="muted small">${a.conflicts.length}</span></h3>
+    <p class="small muted" style="margin:0">Both teams entered these matches differently, so they're left out of the standings until you pick the right result.</p>
+    ${a.conflicts.map(c => { const [p, q] = c.sides, nm = id => esc(a.byId[id]?.name || "Team"); return `<div class="lrow"><div style="min-width:0"><b>${nm(p.team)} vs ${nm(q.team)}</b><div class="small muted">${esc(fmtDay(c.date).slice(0, 2).join(" "))}</div>
+      <div class="small">${nm(p.team)} entered <b>${p.w}–${p.l}</b> · ${nm(q.team)} entered <b>${q.w}–${q.l}</b></div></div>
+      <div class="row"><button class="btn small" data-act="std-settle" data-m="${esc(p.match)}" data-o="${esc(q.match)}" data-w="${p.w}" data-l="${p.l}">Use ${nm(p.team)}'s</button><button class="btn small" data-act="std-settle" data-m="${esc(q.match)}" data-o="${esc(p.match)}" data-w="${q.w}" data-l="${q.l}">Use ${nm(q.team)}'s</button></div></div>`; }).join("")}</section>` : "";
+  const played = a.games.some(g => g.final);
+  return `
+  <h2>Standings · ${esc(S.seasons[sid]?.name || "")}</h2>
+  ${viewStandingsSummary(a, sid)}
+  ${a.divisions.length ? `<div class="seg std-seg" role="group" aria-label="Standings view"><button data-act="std-mode" data-v="div" aria-pressed="${mode === "div"}">Division standings</button><button data-act="std-mode" data-v="full" aria-pressed="${mode === "full"}">Full standings</button></div>` : isLeagueRole() ? `<p class="small muted">Set divisions for this season on the League tab to see division standings.</p>` : ""}
+  ${!played ? `<div class="panel"><p class="muted" style="margin:0">No results yet this season. Standings appear after the first locked match.</p></div>` : mode === "div" ? a.divisions.map(d => table(a.now.divs[d], d)).join("") + (a.now.full.some(r => !r.division) ? table(a.now.full.filter(r => !r.division), "No division") : "") : table(a.now.full, "")}
+  <p class="small muted">Regular season. Ranked by match win % (a tie counts as half a win), then games won, per OLS rules. ${a.cur ? `▲▼ show movement since the round before ${esc(a.cur.label)}.` : ""} A result counts once it's locked or has an official score.</p>
+  ${conflicts}`;
 }
 
 function viewStandings(sid) {
@@ -2081,7 +2297,7 @@ const US_STATES = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", 
 // which database update a "does not exist" error points to
 function missingUpdate(msg) {
   const m = String(msg || "");
-  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"], [/match_previews/, "016"], [/import_flags|import_batches|la_apply|set_leagueapps|undo_import|resolve_flag/, "017"]];
+  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"], [/match_previews/, "016"], [/import_flags|import_batches|la_apply|set_leagueapps|undo_import|resolve_flag/, "017"], [/season_standings|settle_result|set_team_division|set_season_leagueapps|standings_summaries/, "018"]];
   if (!/does not exist|could not find|schema cache/i.test(m)) return null;
   const hit = map.find(([re]) => re.test(m));
   return hit ? `The database is missing update ${hit[1]}. In Supabase → SQL Editor, run supabase/migrations/${hit[1]}_*.sql, then run every later update again in order (they're safe to re-run), and reload.` : null;
@@ -2212,11 +2428,11 @@ async function loadMgr(leagueId) {
   if (S.mgr.loading === leagueId) return; S.mgr.loading = leagueId;
   const [lg, ls, tm] = await Promise.all([
     sb.from("leagues").select("*").eq("id", leagueId).maybeSingle(),
-    sb.from("league_seasons").select("id,name,created_at").eq("league_id", leagueId).order("created_at"),
+    sb.from("league_seasons").select("*").eq("league_id", leagueId).order("created_at"),
     sb.from("teams").select("*").eq("league_id", leagueId).order("name"),
   ]);
   const ids = (ls.data || []).map(s => s.id);
-  const st = ids.length ? (await sb.from("season_teams").select("season_id,team_id").in("season_id", ids)).data || [] : [];
+  const st = ids.length ? (await sb.from("season_teams").select("*").in("season_id", ids)).data || [] : [];
   const { data: pins } = await sb.rpc("list_signin_teams", { p_league: leagueId });
   S.mgr.loading = null;
   if (S.mgr.leagueId !== leagueId) return;
@@ -2261,11 +2477,12 @@ function laValue(kind, v) {
   return [v.date ? fmtDay(v.date).slice(0, 2).join(" ") : "", v.time ? fmtTime(v.time) : "", v.opponent ? "vs " + v.opponent : ""].filter(Boolean).join(" · ");
 }
 function viewLeagueApps(d, lid) {
-  const lg = d.league;
-  if (!("la_url" in lg)) return `<section class="panel"><h3>LeagueApps</h3><p class="small muted" style="margin:0">To refresh the schedule from LeagueApps, run database update 017 (supabase/migrations/017_leagueapps_sync.sql), then reload.</p></section>`;
+  const sid = S.mgr.seasonId, lg = d.seasons.find(x => x.id === sid);   // the link belongs to the season
+  if (!lg) return "";
+  if (!("la_url" in lg)) return `<section class="panel"><h3>LeagueApps</h3><p class="small muted" style="margin:0">To refresh a season's schedule from LeagueApps, run database updates 017 and 018 (supabase/migrations/), then reload.</p></section>`;
   const la = S.mgr.la ||= {};
   if (la.lid !== lid && la.loading !== lid) loadLa(lid);
-  const linked = !!lg.la_program, sid = S.mgr.seasonId, prev = la.preview, sm = prev?.summary;
+  const linked = !!lg.la_program, prev = la.preview?.sid === sid ? la.preview : null, sm = prev?.summary, isCur = sid === d.league.current_season_id;
   const tname = id => d.teams.find(t => t.id === id)?.name || "A team";
   const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
   const flags = (la.flags || []).map(f => { const m = la.fm?.[f.match_id] || {}; return `<div class="lrow">
@@ -2286,15 +2503,15 @@ function viewLeagueApps(d, lid) {
     </div>`; }).join("");
   const list = (arr, fmt) => arr.length ? `<ul class="la-list">${arr.map(x => `<li>${fmt(x)}</li>`).join("")}</ul>` : "";
   return `<section class="panel">
-    <h3>LeagueApps</h3>
-    <p class="small muted" style="margin:0">Paste this league's LeagueApps schedule link. Refresh adds new games and fills in missing times, tables, scores and cancellations. It never duplicates or overwrites: a moved game or a different score is flagged here for you.</p>
+    <div class="row spread"><h3>LeagueApps · ${esc(lg.name)}</h3>
+      <select id="la-season" aria-label="Season" style="width:auto">${d.seasons.slice().reverse().map(x => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${esc(x.name)}${x.id === d.league.current_season_id ? " (current)" : ""}</option>`).join("")}</select></div>
+    <p class="small muted" style="margin:0">Paste this season's LeagueApps schedule link (each LeagueApps season has its own). Refresh adds new games and fills in missing times, tables, scores and cancellations. It never duplicates or overwrites: a moved game or a different score is flagged here for you.</p>
     <label class="f">LeagueApps schedule link<input type="text" id="la-url" class="w" maxlength="300" placeholder="e.g. outloudphilly.leagueapps.com/leagues/5108707/schedule" value="${esc(lg.la_url || "")}"></label>
-    <label class="check"><input type="checkbox" id="la-auto" ${lg.la_auto !== false ? "checked" : ""}> Update automatically every morning</label>
+    <label class="check"><input type="checkbox" id="la-auto" ${lg.la_auto !== false ? "checked" : ""} ${isCur ? "" : "disabled"}> Update automatically every morning${isCur ? "" : " (current season only)"}</label>
+    ${lg.la_auto_note ? `<p class="small muted" style="margin:0">${esc(lg.la_auto_note)}</p>` : isCur ? `<p class="small muted" style="margin:0">Daily updates stop on their own 3 weeks after the season's last game.</p>` : ""}
     <div class="row"><button class="btn w" data-act="la-save">Save link</button>${linked ? `<span class="small muted">League ${esc(lg.la_program)} on ${esc(lg.la_site)}.leagueapps.com${lg.la_last_sync ? ` · last checked ${fmtWhen(lg.la_last_sync)}` : ""}</span>` : ""}</div>
     ${lg.la_last_error ? `<div class="notes"><div class="e">Last refresh: ${esc(lg.la_last_error)}</div></div>` : ""}
-    ${linked ? `<div class="row">
-      <label class="f" style="margin:0">Season<select id="la-season" class="w">${d.seasons.slice().reverse().map(x => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${esc(x.name)}${x.id === lg.current_season_id ? " (current)" : ""}</option>`).join("")}</select></label>
-      <button class="btn primary w" data-act="la-refresh" ${la.busy ? "disabled" : ""}>${la.busy === "check" ? "Checking LeagueApps…" : "Refresh from LeagueApps"}</button></div>` : ""}
+    ${linked ? `<div class="row"><button class="btn primary w" data-act="la-refresh" ${la.busy ? "disabled" : ""}>${la.busy === "check" ? "Checking LeagueApps…" : `Refresh ${esc(lg.name)} from LeagueApps`}</button></div>` : ""}
     ${sm ? `<div class="la-sum">
       <div class="eyebrow">What this refresh will do · ${esc(sm.season || "")}</div>
       <div class="la-stats">${[["New matches", sm.matches_new], ["Scores filled", sm.scores_filled], ["Details filled", sm.details_filled], ["Cancelled", sm.cancelled], ["Flags", sm.flags.length]]
@@ -2315,11 +2532,12 @@ async function laRefresh(apply) {
   const lid = S.mgr.leagueId, la = S.mgr.la ||= {};
   if (!lid || la.busy) return;
   la.busy = apply ? "apply" : "check"; render();
-  const { data, error } = await sb.functions.invoke("match-report", { body: { action: "la_sync", leagueId: lid, seasonId: S.mgr.seasonId, apply } });
+  const sid = S.mgr.seasonId;
+  const { data, error } = await sb.functions.invoke("match-report", { body: { action: "la_sync", seasonId: sid, apply } });
   la.busy = null;
   let why = data?.error; if (!data && error) { try { why = (await error.context?.json?.())?.error; } catch (e) {} why ||= error.message; }
   if (why) { toast("LeagueApps: " + why); S.mgr.data = null; await loadMgr(lid); return; }
-  if (!apply) { la.preview = data; logEvent("leagueapps_check", S.teamId || null); return render(); }
+  if (!apply) { la.preview = { ...data, sid }; logEvent("leagueapps_check", S.teamId || null); return render(); }
   la.preview = null;
   const ap = data.applied || {};
   toast(ap.nothing ? "Already up to date" : `Applied: ${ap.matches_created || 0} added, ${ap.matches_filled || 0} filled in${ap.teams_created ? `, ${ap.teams_created} new team${ap.teams_created === 1 ? "" : "s"}` : ""}${ap.flags ? `, ${ap.flags} flagged` : ""}`);
@@ -2353,6 +2571,7 @@ function viewLeague() {
           : `<button class="btn small w" data-act="team-in" data-id="${t.id}">Add to ${esc(season?.name || "season")}</button>
           <button class="btn small danger w ${a ? "armed" : ""}" data-act="team-del" data-id="${t.id}">${a ? "Delete team and all its matches?" : "Delete"}</button>`}
         </div>
+        ${inSeason && "division" in (d.st[0] || {}) ? `<label class="f div-f" style="grid-column:1/-1;margin:0">Division<input type="text" list="div-list" maxlength="40" placeholder="e.g. Competitive" value="${esc(d.st.find(x => x.season_id === sid && x.team_id === t.id)?.division || "")}" data-field="team-division" data-id="${t.id}"></label>` : ""}
         ${pinOpen ? `<div class="prow" style="grid-column:1/-1"><input type="password" id="tp-${t.id}" class="pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="New 4-digit PIN"><button class="btn w primary" data-act="team-pin-save" data-id="${t.id}">Save PIN</button></div>` : ""}
       </div>`; };
   const admins = S.leagueAdmins;
@@ -2387,13 +2606,13 @@ function viewLeague() {
       </div>`; }).join("") || `<p class="small muted" style="margin:0">No seasons yet.</p>`}
     <div class="grid2">
       <label class="f">New season<input type="text" id="ns-name" class="w" placeholder="e.g. Spring 2027"></label>
-      <label class="f">Teams<select id="ns-carry" class="w"><option value="1">Bring teams from the current season</option><option value="">Start with no teams</option></select></label>
     </div>
-    <div class="row"><button class="btn primary w" data-act="season-add">Add season</button><span class="small muted">The new season becomes current, so players see its teams when they sign in.</span></div>
+    <div class="row"><button class="btn primary w" data-act="season-add">Add season</button><span class="small muted">The new season becomes current and starts with no teams. Add them, import a schedule, or link LeagueApps.</span></div>
   </section>
 
   <section class="panel">
     <h3>Teams in ${esc(season?.name || "this season")} <span class="muted small">${seasonTeams.length}</span></h3>
+    <datalist id="div-list">${[...new Set(d.st.filter(x => x.season_id === sid).map(x => x.division).filter(Boolean))].map(v => `<option value="${esc(v)}">`).join("")}</datalist>
     ${season ? seasonTeams.map(t => teamRow(t, true)).join("") || `<p class="small muted" style="margin:0">No teams in this season yet.</p>` : `<p class="small muted" style="margin:0">Add a season first.</p>`}
     ${season ? `<div class="grid2">
       <label class="f">New team name<input type="text" id="nt-name" class="w" placeholder="e.g. Itchy &amp; Scratchy"></label>
@@ -2580,7 +2799,7 @@ async function leagueAction(a, b) {
     await refreshAdminData(lid); return true;
   }
   if (a === "season-add") {
-    const name = $("#ns-name").value.trim(), carry = $("#ns-carry").value === "1";
+    const name = $("#ns-name").value.trim(), carry = false;   // seasons are independent: each starts with its own teams
     if (!name) { toast("Give the season a name, like Spring 2027."); return true; }
     const cur = S.mgr.data?.league?.current_season_id;
     const { data, error } = await sb.from("league_seasons").insert({ league_id: lid, name }).select("id").single();
@@ -3280,7 +3499,7 @@ function schPlan(imp, teams) {
 
 /* ---------- actions ---------- */
 // what still works on a team that's locked until its default PIN is changed
-const PIN_SAFE = new Set(["tab", "open", "mtoggle", "scr-sort", "back", "report-open", "report-close", "report-save", "notes-view", "close-modal", "sign-out", "pin-first", "team-open"]);
+const PIN_SAFE = new Set(["std-mode", "tab", "open", "mtoggle", "scr-sort", "back", "report-open", "report-close", "report-save", "notes-view", "close-modal", "sign-out", "pin-first", "team-open"]);
 function editLineup(fn) { const m = S.matches[S.view.matchId]; if (m?.lineupFinal && !m.locked) { toast("The lineup is final. Tap Edit… in the Lineup section to change it."); render(); return; } editMatch(fn); }
 function editMatch(fn) { const id = S.view.matchId, m = S.matches[id]; if (!m) return; if (m.locked) { toast("This match is locked. Unlock it to make changes."); render(); return; } fn(m); persist("matches", id); render(); }
 function editSeason(id, fn) { const s = S.seasons[id]; if (!s) return; fn(s); persist("seasons", id); render(); }
@@ -3314,15 +3533,26 @@ document.addEventListener("click", e => {
   if (a === "imp-run") { importRun(); return; }
   if (a === "report-page") { const tr = $("#report .rp-track"); if (tr) tr.scrollTo({ left: +b.dataset.v * tr.clientWidth, behavior: "smooth" }); return; }
   if (a === "report-open") { logEvent("report_view", S.teamId, { match: b.dataset.id }); S.ui.reportPage = 0; S.ui.report = b.dataset.id; renderReport(); if (S.canWrite) requestReport(b.dataset.id); return; }
+  if (a === "std-mode") { S.ui.stdMode = b.dataset.v; render(); return; }
+  if (a === "std-write") { if (!isAdmin()) return; stdTried.clear(); requestStandingsSummary(!!b.dataset.force); return; }
+  if (a === "std-settle") {
+    if (!isLeagueRole()) return;
+    const k = "settle-" + b.dataset.m; if (!arm(k)) return; S.ui.armed = null;
+    sb.rpc("settle_result", { p_match: b.dataset.m, p_other: b.dataset.o, p_w: Number(b.dataset.w), p_l: Number(b.dataset.l) }).then(({ error }) => {
+      if (error) return toast(errMsg(error));
+      toast("Result settled"); loadStandings(curSeasonId(), true);
+    });
+    return;
+  }
   if (a === "la-save") {
     const lid = S.mgr.leagueId; if (!lid) return;
-    sb.rpc("set_leagueapps", { p_league: lid, p_url: $("#la-url").value.trim(), p_auto: $("#la-auto").checked }).then(async ({ error }) => {
+    sb.rpc("set_season_leagueapps", { p_season: S.mgr.seasonId, p_url: $("#la-url").value.trim(), p_auto: $("#la-auto").checked }).then(async ({ error }) => {
       if (error) return toast(errMsg(error));
       toast("LeagueApps link saved"); S.mgr.data = null; await loadMgr(lid);
     });
     return;
   }
-  if (a === "la-refresh") { const v = $("#la-season")?.value; if (v) S.mgr.seasonId = v; laRefresh(false); return; }
+  if (a === "la-refresh") { laRefresh(false); return; }
   if (a === "la-apply") { laRefresh(true); return; }
   if (a === "la-cancel") { if (S.mgr.la) S.mgr.la.preview = null; render(); return; }
   if (a === "la-flag") {
@@ -3511,6 +3741,17 @@ document.addEventListener("change", e => {
   if (t.dataset.act === "adm-role") { changeAdminRole(t); return; }
   if (t.id === "gate-team") { S.gate.teamId = t.value; return; }
   if (t.id === "gate-league") { S.gate.leagueId = t.value; S.gate.teamId = ""; try { localStorage.setItem("ss-last-league", t.value); } catch (x) {} refreshGateTeams().then(render); return; }
+  if (t.id === "la-season") { S.mgr.seasonId = t.value; if (S.mgr.la) S.mgr.la.preview = null; render(); return; }
+  if (t.dataset.field === "team-division") {
+    const sid = S.mgr.seasonId, team = t.dataset.id, v = t.value.trim();
+    sb.rpc("set_team_division", { p_season: sid, p_team: team, p_division: v }).then(({ error }) => {
+      if (error) return toast(errMsg(error));
+      const row = S.mgr.data?.st.find(x => x.season_id === sid && x.team_id === team); if (row) row.division = v;
+      if (S.stand) S.stand.at = 0;
+      toast(v ? `Division set to ${v}` : "Division cleared"); render();
+    });
+    return;
+  }
   if (t.id === "mgr-league") { S.mgr.leagueId = t.value; S.mgr.seasonId = null; S.mgr.data = null; render(); return; }
   if (t.id === "imp-file" && t.files?.[0]) { importRead(t.files[0]); t.value = ""; return; }
   if (t.dataset.act === "site-league") { S.siteTeamLeague = t.value === "all" ? null : t.value; setSiteScope(t.value); return; }

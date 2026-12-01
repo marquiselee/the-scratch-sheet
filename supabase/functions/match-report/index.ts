@@ -470,42 +470,97 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
   return { teams: teamPlan, creates, fills, flags, summary };
 }
 
-async function laSync(admin: any, leagueId: string, seasonId: string, apply: boolean, source: string, uidUser: string | null) {
-  const { data: lg } = await admin.from("leagues").select("id,name,current_season_id,la_site,la_program").eq("id", leagueId).maybeSingle();
-  if (!lg) return json({ error: "League not found." }, 404);
-  if (!lg.la_site || !lg.la_program) return json({ error: "Add this league's LeagueApps link first." }, 409);
-  const season = seasonId || lg.current_season_id;
-  const { data: sz } = await admin.from("league_seasons").select("id,name,league_id").eq("id", season).maybeSingle();
-  if (!sz || sz.league_id !== leagueId) return json({ error: "Pick a season in this league." }, 400);
+async function laSync(admin: any, seasonId: string, apply: boolean, source: string, uidUser: string | null, cron = false) {
+  const { data: sz } = await admin.from("league_seasons").select("id,name,league_id,la_site,la_program,la_auto").eq("id", seasonId).maybeSingle();
+  if (!sz) return json({ error: "Season not found." }, 404);
+  if (!sz.la_site || !sz.la_program) return json({ error: "Add this season's LeagueApps link first." }, 409);
   let games: LaGame[];
-  try { games = await fetchLeagueApps(lg.la_site, lg.la_program); }
-  catch (e) { const msg = (e as Error).message; await admin.from("leagues").update({ la_last_error: msg, la_last_sync: new Date().toISOString() }).eq("id", leagueId); return json({ error: msg }, 502); }
-  const { data: teams } = await admin.from("teams").select("id,name,aliases,la_team_id").eq("league_id", leagueId);
-  const tids = (teams || []).map((t: any) => t.id);
+  try { games = await fetchLeagueApps(sz.la_site, sz.la_program); }
+  catch (e) { const msg = (e as Error).message; await admin.from("league_seasons").update({ la_last_error: msg, la_last_sync: new Date().toISOString() }).eq("id", seasonId); return json({ error: msg }, 502); }
+  // daily updates switch themselves off 3 weeks after the season's last game
+  const last = games.map(g => g.date).sort().pop();
+  if (cron && last && Date.now() - Date.parse(last + "T23:59:00Z") > 21 * 864e5) {
+    await admin.from("league_seasons").update({ la_auto: false, la_auto_note: `Daily updates stopped on their own 3 weeks after the last game (${last}).`, la_last_sync: new Date().toISOString() }).eq("id", seasonId);
+    return json({ ok: true, stopped: true });
+  }
+  // seasons are independent: only this season's teams, with this season's LeagueApps ids
+  const { data: st } = await admin.from("season_teams").select("team_id,la_team_id").eq("season_id", seasonId);
+  const tids = (st || []).map((x: any) => x.team_id);
+  const { data: tm } = tids.length ? await admin.from("teams").select("id,name,aliases").in("id", tids) : { data: [] };
+  const teams = (tm || []).map((t: any) => ({ ...t, la_team_id: (st || []).find((x: any) => x.team_id === t.id)?.la_team_id || null }));
   const { data: ms } = tids.length ? await admin.from("matches").select("id,team_id,data").in("team_id", tids) : { data: [] };
-  const matches = (ms || []).filter((m: any) => m.data?.seasonId === season);
-  const { data: fl } = await admin.from("import_flags").select("match_id,kind,status,la_value").eq("league_id", leagueId);
-  const plan = planSync(games, teams || [], matches, fl || [], season, source);
+  const matches = (ms || []).filter((m: any) => m.data?.seasonId === seasonId);
+  const { data: fl } = await admin.from("import_flags").select("match_id,kind,status,la_value").eq("league_id", sz.league_id);
+  const plan = planSync(games, teams, matches, fl || [], seasonId, source);
   plan.summary.season = sz.name;
   if (!apply) return json({ summary: plan.summary });
   const nothing = !plan.creates.length && !plan.fills.length && !plan.flags.length && !plan.teams.some(t => !t.existing_id || t.link);
-  if (nothing) { await admin.from("leagues").update({ la_last_sync: new Date().toISOString(), la_last_error: null }).eq("id", leagueId); return json({ summary: plan.summary, applied: { nothing: true } }); }
-  const { data: res, error } = await admin.rpc("la_apply", { p_league: leagueId, p_season: season, p_source: source, p_user: uidUser,
+  if (nothing) { await admin.from("league_seasons").update({ la_last_sync: new Date().toISOString(), la_last_error: null }).eq("id", seasonId); return json({ summary: plan.summary, applied: { nothing: true } }); }
+  const { data: res, error } = await admin.rpc("la_apply", { p_league: sz.league_id, p_season: seasonId, p_source: source, p_user: uidUser,
     p_teams: plan.teams, p_creates: plan.creates, p_fills: plan.fills, p_flags: plan.flags, p_summary: plan.summary });
-  if (error) { console.error("la_apply", error); return json({ error: /la_apply|import_batches|la_site/.test(error.message || "") ? "The database is missing update 017." : error.message }, 500); }
+  if (error) { console.error("la_apply", error); return json({ error: /la_apply|import_batches|la_site|season_teams/.test(error.message || "") ? "The database is missing update 018." : error.message }, 500); }
   return json({ summary: plan.summary, applied: res });
 }
 async function laCron(url: string, service: string) {
   const admin = createClient(url, service, { auth: { persistSession: false } });
-  const { data: lgs } = await admin.from("leagues").select("id,la_last_sync").eq("la_auto", true).not("la_program", "is", null);
+  // each league's current season only
+  const { data: lgs } = await admin.from("leagues").select("id,current_season_id").not("current_season_id", "is", null);
   const out: any[] = [];
   for (const lg of lgs || []) {
-    // at most once an hour per league, whoever calls
-    if (lg.la_last_sync && Date.now() - Date.parse(lg.la_last_sync) < 3600e3) { out.push({ id: lg.id, skipped: "recent" }); continue; }
-    const r = await laSync(admin, lg.id, "", true, "leagueapps-daily", null);
-    out.push({ id: lg.id, status: r.status });
+    const { data: sz } = await admin.from("league_seasons").select("id,la_auto,la_program,la_last_sync").eq("id", lg.current_season_id).maybeSingle();
+    if (!sz?.la_program || !sz.la_auto) continue;
+    // at most once an hour per season, whoever calls
+    if (sz.la_last_sync && Date.now() - Date.parse(sz.la_last_sync) < 3600e3) { out.push({ season: sz.id, skipped: "recent" }); continue; }
+    const r = await laSync(admin, sz.id, true, "leagueapps-daily", null, true);
+    out.push({ season: sz.id, status: r.status });
   }
-  return json({ ok: true, leagues: out });
+  return json({ ok: true, seasons: out });
+}
+
+// ---------- per-team standings summary: one per team and season, rewritten after each completed round ----------
+const FALLBACK_STANDINGS = `You write a short standings update for one team in a recreational 8-ball doubles pool league. It sits on the team's Standings page.
+Use only the facts given; never invent teams, records or numbers. Keep it friendly and never vulgar or offensive.
+Reply with one JSON object and nothing else: {"headline": string, "summary": string}
+- headline: at most 48 characters, no trailing period.
+- summary: 3 or 4 sentences, at most 480 characters: where the team stands, how it moved this round, the race around it, and what's next.
+- Plain text only.`;
+async function writeStandings(body: any, uid: string, asUser: any, KEY: string, url: string, service: string) {
+  const teamId = String(body.teamId || ""), seasonId = String(body.seasonId || ""), roundKey = String(body.roundKey || "").slice(0, 40), force = !!body.force, facts = body.facts || {};
+  if (!/^[0-9a-f-]{36}$/i.test(teamId) || !/^[A-Za-z0-9_-]{1,64}$/.test(seasonId) || !roundKey) return json({ error: "Bad request." }, 400);
+  const { data: canSee } = await asUser.from("teams").select("id").eq("id", teamId).maybeSingle();   // row-level security
+  if (!canSee) return json({ error: "Team not found." }, 404);
+  const admin = createClient(url, service, { auth: { persistSession: false } });
+  const { data: prev } = await admin.from("standings_summaries").select("*").eq("team_id", teamId).eq("season_id", seasonId).maybeSingle();
+  const same = prev && prev.round_key === roundKey;
+  if (same && !force) return json({ summary: prev });
+  if (!force && prev && Date.now() - Date.parse(prev.updated_at) < 60e3) return json({ summary: prev });
+  const [{ data: who }, { data: tm }] = await Promise.all([
+    admin.from("admins").select("role,league_id").eq("user_id", uid).maybeSingle(),
+    admin.from("teams").select("league_id").eq("id", teamId).maybeSingle(),
+  ]);
+  const unlimited = who?.role === "owner" || (who?.role === "league" && who.league_id === tm?.league_id);
+  if (force && same && !unlimited && prev.gen_count >= MAX_SEASON_REWRITES) return json({ summary: prev, error: "This update has been rewritten as many times as it can be." }, 429);
+  const P = await prompts(url, service), VOICES = await voicesList(url, service);
+  const pool = VOICES.filter(v => v.name !== prev?.data?.voice);
+  const voice = (pool.length ? pool : VOICES)[Math.floor(Math.random() * (pool.length || VOICES.length))];
+  const system = (P.standings_system || FALLBACK_STANDINGS) + (P.report_voice_note || FALLBACK_VOICE_NOTE).replaceAll("{name}", voice.name).replaceAll("{style}", voice.style);
+  const earlier = prev?.data?.summary ? { headline: prev.data.headline, summary: prev.data.summary } : undefined;
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: MODEL, max_tokens: 2000, system,
+      messages: [{ role: "user", content: `Facts for the standings update:\n${JSON.stringify({ ...facts, earlierUpdate: earlier })}\n\nReply with the JSON object only.` }] }),
+  });
+  if (!res.ok) { const t = await res.text(); console.error("anthropic standings", res.status, t.slice(0, 800)); let msg = t.slice(0, 200); try { msg = JSON.parse(t)?.error?.message || msg; } catch { /* plain */ } return json({ error: `Anthropic API ${res.status}: ${msg}` }, 502); }
+  const out = await res.json();
+  const txt = (out.content || []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("").replace(/```(?:json)?/gi, "");
+  let ai: any; try { ai = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)); } catch { return json({ error: `Claude's reply wasn't readable (stop: ${out.stop_reason}).` }, 502); }
+  const data = { headline: str(ai.headline, 60).replace(/[.!]+$/, ""), summary: str(ai.summary, 600), voice: voice.name, rank: facts.us?.rank, division: facts.us?.division || undefined, round: str(facts.round?.label, 40) || undefined };
+  if (!data.summary) return json({ error: "Claude's reply was missing the summary." }, 502);
+  const rec = { team_id: teamId, season_id: seasonId, round_key: roundKey, data, model: MODEL, gen_count: same ? (prev.gen_count || 0) + 1 : 1, updated_at: new Date().toISOString() };
+  const { error: we } = await admin.from("standings_summaries").upsert(rec);
+  if (we) { console.error("save standings", we); return json({ error: /standings_summaries/.test(we.message || "") ? "The database is missing update 018." : "Couldn't save the standings update." }, 500); }
+  return json({ summary: rec });
 }
 
 // ---------- league schedule reading (fallback for layouts the app can't parse itself) ----------
@@ -564,13 +619,15 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body.action === "schedule") return await readSchedule(body, u.user.id, KEY, url, service);
     if (body.action === "la_sync") {
-      const leagueId = String(body.leagueId || "");
-      if (!/^[0-9a-f-]{36}$/i.test(leagueId)) return json({ error: "Bad league." }, 400);
+      const seasonId = String(body.seasonId || "");
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(seasonId)) return json({ error: "Pick a season." }, 400);
       const admin = createClient(url, service, { auth: { persistSession: false } });
-      const { data: who } = await admin.from("admins").select("role,league_id").eq("user_id", u.user.id).maybeSingle();
-      if (!(who?.role === "owner" || (who?.role === "league" && who.league_id === leagueId))) return json({ error: "Only a site admin or this league's admin can refresh its schedule." }, 403);
-      return await laSync(admin, leagueId, String(body.seasonId || ""), !!body.apply, "leagueapps", u.user.id);
+      const [{ data: who }, { data: sz }] = await Promise.all([admin.from("admins").select("role,league_id").eq("user_id", u.user.id).maybeSingle(), admin.from("league_seasons").select("league_id").eq("id", seasonId).maybeSingle()]);
+      if (!sz) return json({ error: "Season not found." }, 404);
+      if (!(who?.role === "owner" || (who?.role === "league" && who.league_id === sz.league_id))) return json({ error: "Only a site admin or this league's admin can refresh its schedule." }, 403);
+      return await laSync(admin, seasonId, !!body.apply, "leagueapps", u.user.id);
     }
+    if (body.action === "standings") return await writeStandings(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "preview") return await writePreview(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "season") return await writeSeason(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "visit") return await recordVisit(req, body, asUser, url, service);
