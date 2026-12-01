@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest?v=27">
 <meta name="apple-mobile-web-app-title" content="Scratch Sheet">
 <!-- Changelog
-  v78 2026-12-01: Seasons are independent (no team carry-over); LeagueApps link per season, daily update for the current season only, stopping 3 weeks after its last game. New Standings tab: full/division standings worked out in the app (W–L–T, pct, matches behind, games record, game %, diff, streak, last 5, movement per round), result conflicts for league admins to settle, divisions set on the League tab, and a per-team Claude standings update. Season updates and previews now know the standings. Needs migration 018, the standings prompt SQL and the updated match-report function.
+  v78 2026-12-01: Sign-in has a Season picker (newest first, current by default) to reach past seasons' teams. Seasons are independent (no team carry-over); LeagueApps link per season, daily update for the current season only, stopping 3 weeks after its last game. New Standings tab: full/division standings worked out in the app (W–L–T, pct, matches behind, games record, game %, diff, streak, last 5, movement per round), result conflicts for league admins to settle, divisions set on the League tab, and a per-team Claude standings update. Season updates and previews now know the standings. Needs migration 018, the standings prompt SQL and the updated match-report function.
   v77 2026-12-01: League tab: LeagueApps schedule sync (link, Refresh with summary + Apply, daily auto-update, flags with Update/Ignore, undoable import history incl. Excel). Official scores and cancelled matches. Claude previews and season updates write themselves only for the team's own users; league/site admins get Write buttons. Needs migration 017, the daily-job SQL, the prompt update and the updated match-report function.
   v76 2026-12-01: Upcoming match cards get a Claude-written preview / pep talk (head-to-head history, form, who to watch). Written once per card, refreshed only after another match is locked. Needs migration 016 and the updated match-report function.
   v75 2026-11-12: Season update: tells Claude the season stage (first match, early, mid, final stretch, playoffs, over) so early updates react to the start.
@@ -886,8 +886,14 @@ async function refreshGate() {
 }
 async function refreshGateTeams() {
   const g = S.gate;
-  if (!g.leagueId) { S.teams = []; return; }
-  const { data } = await sb.rpc("list_signin_teams", { p_league: g.leagueId });
+  if (!g.leagueId) { S.teams = []; S.gateSeasons = []; return; }
+  // seasons, newest first (the current one is the default); older ones reach that season's teams
+  const ss = await sb.rpc("list_signin_seasons", { p_league: g.leagueId });
+  S.gateSeasons = ss.error ? [] : ss.data || [];
+  if (!S.gateSeasons.some(x => x.id === g.seasonId)) g.seasonId = S.gateSeasons.find(x => x.is_current)?.id || S.gateSeasons[0]?.id || "";
+  const cur = S.gateSeasons.find(x => x.is_current)?.id;
+  let { data, error } = await sb.rpc("list_signin_teams", { p_league: g.leagueId, ...(g.seasonId && g.seasonId !== cur ? { p_season: g.seasonId } : {}) });
+  if (error) ({ data } = await sb.rpc("list_signin_teams", { p_league: g.leagueId }));   // before migration 018
   S.teams = data || [];
   if (!S.teams.some(t => t.id === g.teamId)) { try { g.teamId = localStorage.getItem("ss-last-team") || ""; } catch (e) {} }
   if (!S.teams.some(t => t.id === g.teamId)) g.teamId = "";
@@ -2073,6 +2079,7 @@ function viewGate() {
     ${msg}
     ${g.tab === "team" ? `
       ${leagueSel}
+      ${g.leagueId && (S.gateSeasons || []).length > 1 ? `<label class="f">Season<select id="gate-season">${S.gateSeasons.map(x => `<option value="${esc(x.id)}" ${x.id === g.seasonId ? "selected" : ""}>${esc(x.name)}${x.is_current ? " (current)" : ""}</option>`).join("")}</select></label>` : ""}
       ${g.leagueId ? `<label class="f">Team<select id="gate-team">${S.teams.length ? `<option value="">Choose your team</option>` + S.teams.map(t => `<option value="${t.id}" ${t.id === g.teamId ? "selected" : ""}>${esc(t.name)}</option>`).join("") : `<option value="">No teams in this season yet</option>`}</select></label>` : ""}
       <label class="f">Team PIN<input type="password" id="gate-pin" class="pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••"></label>
       <button class="btn primary" data-act="gate-join" ${busyAttr}>${g.busy ? "Checking…" : "Enter"}</button>
@@ -3740,7 +3747,8 @@ document.addEventListener("change", e => {
   if (t.id === "team-pick") { try { localStorage.setItem("ss-admin-team", t.value); } catch (x) {} loadTeam(t.value); return; }
   if (t.dataset.act === "adm-role") { changeAdminRole(t); return; }
   if (t.id === "gate-team") { S.gate.teamId = t.value; return; }
-  if (t.id === "gate-league") { S.gate.leagueId = t.value; S.gate.teamId = ""; try { localStorage.setItem("ss-last-league", t.value); } catch (x) {} refreshGateTeams().then(render); return; }
+  if (t.id === "gate-season") { S.gate.seasonId = t.value; S.gate.teamId = ""; refreshGateTeams().then(render); return; }
+  if (t.id === "gate-league") { S.gate.leagueId = t.value; S.gate.teamId = ""; S.gate.seasonId = ""; try { localStorage.setItem("ss-last-league", t.value); } catch (x) {} refreshGateTeams().then(render); return; }
   if (t.id === "la-season") { S.mgr.seasonId = t.value; if (S.mgr.la) S.mgr.la.preview = null; render(); return; }
   if (t.dataset.field === "team-division") {
     const sid = S.mgr.seasonId, team = t.dataset.id, v = t.value.trim();

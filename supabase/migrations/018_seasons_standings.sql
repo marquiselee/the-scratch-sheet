@@ -273,3 +273,21 @@ revoke all on function public.set_season_leagueapps(text, text, boolean), public
 grant execute on function public.set_season_leagueapps(text, text, boolean), public.set_team_division(text, uuid, text), public.season_standings(text), public.settle_result(text, text, int, int) to authenticated;
 revoke all on function public.la_apply(uuid, text, text, uuid, jsonb, jsonb, jsonb, jsonb, jsonb) from public, anon, authenticated;
 grant execute on function public.la_apply(uuid, text, text, uuid, jsonb, jsonb, jsonb, jsonb, jsonb) to service_role;
+
+-- ---------- sign-in: pick a past season to reach that season's teams ----------
+create or replace function public.list_signin_seasons(p_league uuid) returns table (id text, name text, is_current boolean)
+language sql stable security definer set search_path = public as $$
+  select s.id, s.name, s.id = l.current_season_id
+  from league_seasons s join leagues l on l.id = s.league_id
+  where s.league_id = p_league order by s.created_at desc;
+$$;
+drop function if exists public.list_signin_teams(uuid);
+create or replace function public.list_signin_teams(p_league uuid, p_season text default null) returns table (id uuid, name text, has_pin boolean)
+language sql stable security definer set search_path = public as $$
+  select t.id, t.name, exists (select 1 from team_pins p where p.team_id = t.id)
+  from leagues l
+  join season_teams st on st.season_id = coalesce((select s.id from league_seasons s where s.id = p_season and s.league_id = l.id), l.current_season_id)
+  join teams t on t.id = st.team_id
+  where l.id = p_league order by lower(t.name);
+$$;
+grant execute on function public.list_signin_seasons(uuid), public.list_signin_teams(uuid, text) to anon, authenticated;
