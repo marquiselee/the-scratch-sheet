@@ -1578,3 +1578,27 @@ alter table public.season_summaries replica identity full;
 do $$ begin
   alter publication supabase_realtime add table public.season_summaries;
 exception when duplicate_object then null; when undefined_object then null; end $$;
+
+-- ===== migration 016: match previews =====
+create table if not exists public.match_previews (
+  match_id   text primary key references public.matches (id) on delete cascade,
+  team_id    uuid not null references public.teams (id) on delete cascade,
+  as_of      bigint not null default 0,       -- lockedAt of the season's latest locked match when written (0 = none yet)
+  data       jsonb not null default '{}',     -- { headline, summary, voice, opponent }
+  model      text,
+  gen_count  int not null default 0,          -- writes for this as_of (rewrites are capped for team admins)
+  updated_at timestamptz not null default now()
+);
+create index if not exists match_previews_team on public.match_previews (team_id);
+
+alter table public.match_previews enable row level security;
+drop policy if exists match_previews_read on public.match_previews;
+create policy match_previews_read on public.match_previews for select using (public.can_access_team(team_id));
+
+revoke all on public.match_previews from anon, authenticated;
+grant select on public.match_previews to authenticated;
+
+alter table public.match_previews replica identity full;
+do $$ begin
+  alter publication supabase_realtime add table public.match_previews;
+exception when duplicate_object then null; when undefined_object then null; end $$;

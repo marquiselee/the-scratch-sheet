@@ -13,6 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest?v=27">
 <meta name="apple-mobile-web-app-title" content="Scratch Sheet">
 <!-- Changelog
+  v76 2026-12-01: Upcoming match cards get a Claude-written preview / pep talk (head-to-head history, form, who to watch). Written once per card, refreshed only after another match is locked. Needs migration 016 and the updated match-report function.
   v75 2026-11-12: Season update: tells Claude the season stage (first match, early, mid, final stretch, playoffs, over) so early updates react to the start.
   v74 2026-11-12: Stats tab: Claude writes a 3–4 sentence season-so-far update after each locked match (one per lock, not per view), with earlier updates kept. Needs migration 015 and the updated match-report function.
   v73 2026-11-12: Site tab: Team usage panel ranks teams by how much they use the app and each feature (7/30/90 days), with leaders and feature mix. Needs migration 014.
@@ -269,6 +270,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .legend{font-size:12px;color:var(--muted)}
 .tools{display:flex;gap:4px}
 .has-note{color:var(--chalk)}
+.mprev{display:grid;gap:4px;margin:10px 0;padding:10px 12px;border-left:4px solid var(--cloth);background:color-mix(in srgb,var(--cloth) 7%,transparent);border-radius:0 10px 10px 0}
+.mprev-h{font:700 16px/1.25 var(--f-body)}
+.mprev-t{margin:0;font-size:14.5px;line-height:1.5}
 .season-sum{border-left:4px solid var(--cloth)}
 .season-head{margin:2px 0 0;font-size:20px;line-height:1.2}
 .season-text{margin:0;font-size:15px;line-height:1.5}
@@ -688,7 +692,7 @@ const SB_KEY = "sb_publishable_0Bg3NuYq58agSddJxfc71w_ZRJEAeoj"; // public key: 
 const toEmail = u => String(u).trim().toLowerCase();
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const APP_URL = location.origin + location.pathname;
-let sb = null, chan = null, repChan = null, sumChan = null;
+let sb = null, chan = null, repChan = null, sumChan = null, prevChan = null;
 const errMsg = e => (e && (e.message || e.error_description)) || "Something went wrong. Check your connection and try again.";
 
 /* ---------- saving ---------- */
@@ -762,7 +766,8 @@ async function loadTeam(teamId) {
   if (chan) { sb.removeChannel(chan); chan = null; }
   if (repChan) { sb.removeChannel(repChan); repChan = null; }
   if (sumChan) { sb.removeChannel(sumChan); sumChan = null; }
-  S.teamId = teamId; S.seasons = {}; S.matches = {}; S.reports = {}; S.seasonSums = {}; S.view.matchId = null; S.pinDefault = false;
+  if (prevChan) { sb.removeChannel(prevChan); prevChan = null; }
+  S.teamId = teamId; S.seasons = {}; S.matches = {}; S.reports = {}; S.seasonSums = {}; S.previews = {}; S.view.matchId = null; S.pinDefault = false;
   touchDevice(teamId);
   sb.rpc("team_pin_is_default", { p_team: teamId }).then(({ data }) => { if (S.teamId === teamId && data === true) { S.pinDefault = true; render(); } });
   S.loaded = { team: false, seasons: false, matches: false, rules: false }; render();
@@ -774,6 +779,7 @@ async function loadTeam(teamId) {
     sb.from("matches").select("id,data").eq("team_id", teamId),
   ]);
   (ma.data || []).forEach(r => S.matches[r.id] = r.data);
+  sb.from("match_previews").select("match_id,as_of,data,updated_at").eq("team_id", teamId).then(({ data, error }) => { if (S.teamId !== teamId) return; (data || []).forEach(r => S.previews[r.match_id] = r); S.previews._loaded = !error; if (S.view.tab === "matches") render(); });
   sb.from("season_summaries").select("season_id,as_of,data,history,updated_at").eq("team_id", teamId).then(({ data }) => { if (S.teamId !== teamId) return; (data || []).forEach(r => S.seasonSums[r.season_id] = r); S.seasonSums._loaded = true; if (S.view.tab === "standings") render(); });
   sb.from("match_reports").select("match_id,locked_at,data").eq("team_id", teamId).then(({ data }) => { (data || []).forEach(r => S.reports[r.match_id] = r); if (data?.length) { render(); renderReport(); } });
   S.league = lg.data || { name: "", current_season_id: null };
@@ -815,6 +821,13 @@ async function loadTeam(teamId) {
     .on("postgres_changes", { event: "*", schema: "public", table: "season_summaries", filter: `team_id=eq.${teamId}` }, p => {
       if (p.eventType === "DELETE") delete S.seasonSums[p.old?.season_id]; else if (p.new?.season_id) S.seasonSums[p.new.season_id] = p.new;
       if (S.view.tab === "standings") render();
+    })
+    .subscribe();
+  // upcoming-match previews
+  prevChan = sb.channel("preview-" + teamId)
+    .on("postgres_changes", { event: "*", schema: "public", table: "match_previews", filter: `team_id=eq.${teamId}` }, p => {
+      if (p.eventType === "DELETE") delete S.previews[p.old?.match_id]; else if (p.new?.match_id) S.previews[p.new.match_id] = p.new;
+      if (S.view.tab === "matches") render();
     })
     .subscribe();
   render();
@@ -922,7 +935,7 @@ function deviceKind() {
 const logEvent = (type, team, meta) => { try { sb.rpc("log_event", { p_type: type, p_team: team || null, p_device: deviceId(), p_meta: meta || {} }).then(() => {}, () => {}); } catch (e) {} };
 
 /* ---------- Home Screen install + fresh versions ---------- */
-const APP_VERSION = "v75";   // bump with each release; open apps compare it with the live page and offer a reload
+const APP_VERSION = "v76";   // bump with each release; open apps compare it with the live page and offer a reload
 let installEvt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (S.phase === "app") render(); });
 window.addEventListener("appinstalled", () => { logEvent("installed", S.teamId); installEvt = null; S.installed = true; if (S.phase === "app") render(); toast("Added to your Home Screen."); });
@@ -1051,6 +1064,75 @@ function scrTable(m) {
     ${list.map(r => `<tr${m.locked ? "" : ` class="scr-row" data-act="edit-scratch" data-m="${m.id}" data-id="${r.x.id}" title="Edit scratch"`}><td>${r.game}</td><td>${esc(r.player)}</td><td>${esc(r.type)}</td></tr>`).join("")}
   </tbody></table>`;
 }
+/* ---------- upcoming match preview: written by Claude for each upcoming match card ---------- */
+// Written the first time a card is shown, then again only after another match in the season is locked
+// (or the opponent changes). Looking at the card again never writes a new one.
+const oppKey = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
+function isUpcoming(m) {
+  return m && !m.locked && !m.forfeit && !(m.games || []).some(g => g.result) && (!m.date || m.date >= todayISO());
+}
+function previewState(id) {
+  const m = S.matches[id], p = S.previews?.[id], lk = seasonLock(m.seasonId);
+  return { p, asOf: lk.asOf, current: !!p?.data?.summary && Number(p.as_of) >= lk.asOf && (p.data.opponent || "") === (m.opponent || "") };
+}
+function previewFacts(id) {
+  const m = { id, ...S.matches[id] }, sid = m.seasonId, sf = seasonFacts(sid), lk = seasonLock(sid);
+  const name = pid => pName(sid, pid, m).replace(/ \(sub\)$/, "");
+  // every locked match against this opponent, any season
+  const k = oppKey(m.opponent);
+  const h2h = k ? Object.entries(S.matches).filter(([, x]) => x.locked && oppKey(x.opponent) === k).map(([mid, x]) => ({ mid, x })).sort((a, b) => (a.x.date || "").localeCompare(b.x.date || "")) : [];
+  const h2hPlayers = {};
+  h2h.forEach(({ x }) => (x.games || []).forEach(g => (g.p || []).filter(Boolean).forEach(pid => { if (g.result !== "W" && !isLossRes(g.result)) return; const r = h2hPlayers[pid] ||= { name: pName(x.seasonId, pid, x).replace(/ \(sub\)$/, ""), won: 0, lost: 0 }; g.result === "W" ? r.won++ : r.lost++; })));
+  const present = (m.roster || []).map(name);
+  const pairs = (m.games || []).map(g => (g.p || []).filter(Boolean).map(name).join(" & ")).filter(Boolean);
+  const days = m.date ? Math.round((new Date(m.date + "T12:00") - new Date(todayISO() + "T12:00")) / 864e5) : null;
+  const no = matchNo(m);
+  return {
+    asOf: lk.asOf,
+    match: { opponent: m.opponent || "", date: m.date || "", time: fmtTime(m.time) || undefined, table: m.table || undefined, venue: m.venue || undefined,
+      when: days === 0 ? "tonight" : days === 1 ? "tomorrow" : days != null ? `in ${days} days` : undefined,
+      playoff: m.playoff ? (m.poRound || "playoffs") : undefined, doubleheader: no.of > 1 ? `match ${no.n} of ${no.of} tonight` : undefined },
+    headToHead: h2h.length ? { meetings: h2h.map(({ mid, x }) => { const sc = score(x); return { date: x.date || "", season: S.seasons[x.seasonId]?.name || undefined, score: x.forfeit ? "forfeit" : `${sc.w}–${sc.l}`, result: { W: "win", L: "loss", T: "tie" }[sc.res] || "", reportHeadline: aiReport(mid)?.headline || undefined }; }),
+      ourPlayers: Object.values(h2hPlayers).sort((a, b) => b.won - a.won).slice(0, 5) } : "first meeting",
+    checkedIn: present.length ? present : undefined, lineup: pairs.length ? pairs : undefined,
+    team: sf.team, league: sf.league, season: sf.season, city: sf.city, stage: sf.stage, matchesPlayed: sf.matchesPlayed,
+    record: sf.record, streak: sf.streak, lastMatch: sf.latestMatch, trend: sf.trend, players: sf.players, pairs: sf.pairs, playoffStatus: sf.playoffStatus,
+    recentNotes: sf.recentNotes,
+  };
+}
+const prevPending = new Set(), prevTried = new Set();
+async function requestPreview(id, force) {
+  const m = S.matches[id];
+  if (!m || !isUpcoming(m) || prevPending.has(id)) return;
+  for (let i = 0; i < 40 && Object.keys(S.matches).some(x => S.matches[x].seasonId === m.seasonId && busy("matches/" + x)); i++) await new Promise(r => setTimeout(r, 250));
+  const st = previewState(id), key = id + ":" + st.asOf + ":" + oppKey(m.opponent);
+  if (!force && (st.current || prevTried.has(key))) return;
+  prevPending.add(id); prevTried.add(key); if (S.view.tab === "matches") render();
+  try {
+    const { data, error } = await sb.functions.invoke("match-report", { body: { action: "preview", matchId: id, force: !!force, facts: previewFacts(id) } });
+    if (data?.preview) S.previews[id] = data.preview;
+    else if (force) { let why = data?.error; try { why ||= (await error?.context?.json?.())?.error; } catch (e) {} toast("Preview: " + (why || error?.message || "Claude couldn't be reached")); }
+  } catch (e) { if (force) toast("Preview: Claude couldn't be reached."); }
+  prevPending.delete(id); if (S.view.tab === "matches") render();
+}
+// the next upcoming match after a lock: write its preview right away
+function nextUpcoming(sid) {
+  return Object.keys(S.matches).filter(id => S.matches[id].seasonId === sid && isUpcoming(S.matches[id])).sort((a, b) => (S.matches[a].date || "9").localeCompare(S.matches[b].date || "9") || byStart(S.matches[a], S.matches[b]))[0];
+}
+function viewPreview(m) {
+  if (!isUpcoming(m) || !S.previews?._loaded) return "";
+  const id = m.id, st = previewState(id), busyNow = prevPending.has(id), d = st.p?.data;
+  // write when missing or out of date; right after a lock, give the locking phone 90 s to do it first
+  if (!st.current && S.canWrite && (!st.asOf || Date.now() - st.asOf > 90000)) setTimeout(() => requestPreview(id), 0);
+  if (!d?.summary) return busyNow ? `<div class="mprev"><div class="eyebrow">Preview</div><p class="small muted rp-writing" style="margin:0">Claude is sizing up ${esc(m.opponent || "the opponent")}…</p></div>` : "";
+  return `<div class="mprev">
+    <div class="eyebrow">Preview${busyNow ? ` · <span class="rp-writing">${st.current ? "rewriting…" : "updating…"}</span>` : ""}</div>
+    ${d.headline ? `<div class="mprev-h">${esc(d.headline)}</div>` : ""}
+    <p class="mprev-t">${esc(d.summary)}</p>
+    ${isAdmin() && !busyNow ? `<div class="row spread"><span class="small muted">Written by Claude</span><button class="btn small ghost" data-act="preview-rewrite" data-id="${id}">Rewrite</button></div>` : `<div class="small muted">Written by Claude</div>`}
+  </div>`;
+}
+
 function currentCard(m, compact) {
   const sc = score(m), no = matchNo(m), n = (m.roster || []).length;
   const d = new Date((m.date || "") + "T12:00"), full = isNaN(d) ? "Date not set" : d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -1069,6 +1151,7 @@ function currentCard(m, compact) {
         <div class="small muted">${n ? `${n} present` : "Nobody checked in yet"}${m.locked ? ' · <span class="tag"><span class="lock-ico" aria-hidden="true"></span>Locked</span>' : m.lineupFinal ? ' · <span class="tag">Lineup final</span>' : ""}</div></div>
       <div class="score"><b>${m.forfeit ? "FF" : sc.w + "–" + sc.l}</b>${sc.res ? `<span class="res ${sc.res}">${resLabel(sc.res)}</span>` : ""}</div>
     </div>`}
+    ${viewPreview(m)}
     ${compact ? `<div class="cur-split"><div class="cur-col"><div class="cur-col-h">Matches</div><div class="cur-games">${games}</div></div><div class="cur-div" aria-hidden="true"></div><div class="cur-col"><div class="cur-col-h">Scratches${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</div>${scrTable(m)}</div></div>` : `<div class="cur-games">${games}</div>`}
     ${compact ? "" : (m.scratches || []).length ? `<div class="cur-scr">${m.scratches.slice().reverse().map(x => `<span class="scr">${m.locked ? "" : `<button class="scr-edit w" data-act="edit-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Edit scratch">`}G${x.game + 1} · <b>${esc(pName(m.seasonId, x.player, m))}</b> · ${scrLabel(x.type)}${m.locked ? "" : ` <span class="pen" aria-hidden="true">✎</span></button><button class="x w" data-act="rm-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Remove scratch">×</button>`}</span>`).join("")}</div>` : ""}
     <div class="row"><button class="btn primary" data-act="open" data-id="${m.id}">${m.locked ? "View match" : m.games.some(g => g.p[0]) ? "Open match" : "Set lineup"}</button>
@@ -1091,7 +1174,7 @@ function viewMatches(sid) {
   return `
   <section style="display:grid;gap:12px">
     <div class="row spread"><h2>${cur ? cur.title : "Next Match"}</h2></div>
-    ${cur ? cur.ms.map(currentCard).join("") : `<div class="panel empty"><p>No matches yet this season. Add one with its date and it shows up here.</p><button class="btn primary w" data-act="new-match">Add Match</button></div>`}
+    ${cur ? cur.ms.map(m => currentCard(m)).join("") : `<div class="panel empty"><p>No matches yet this season. Add one with its date and it shows up here.</p><button class="btn primary w" data-act="new-match">Add Match</button></div>`}
   </section>
   <div class="row spread"><h2>Matches</h2><button class="btn primary w" data-act="new-match">Add Match</button></div>
   ${list.length ? `<div class="mlist">${cards}</div>` : `<div class="panel empty"><p>No matches yet this season. Add one to pick who's playing and randomize the lineup.</p></div>`}`;
@@ -1977,7 +2060,7 @@ const US_STATES = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", 
 // which database update a "does not exist" error points to
 function missingUpdate(msg) {
   const m = String(msg || "");
-  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"]];
+  const map = [[/match_reports/, "005"], [/is_default|team_pin_is_default|league_default_pins|aliases|venue/, "007"], [/site_stats/, "008"], [/device_activity|touch_device/, "009"], [/\bevents\b|log_event|my_role/, "010"], [/stats_daily|stats_devices|stats_locations|stats_meta|site_series|stats_rollup/, "011"], [/site_team_usage/, "014"], [/season_summaries/, "015"], [/match_previews/, "016"]];
   if (!/does not exist|could not find|schema cache/i.test(m)) return null;
   const hit = map.find(([re]) => re.test(m));
   return hit ? `The database is missing update ${hit[1]}. In Supabase → SQL Editor, run supabase/migrations/${hit[1]}_*.sql, then run every later update again in order (they're safe to re-run), and reload.` : null;
@@ -3104,6 +3187,7 @@ document.addEventListener("click", e => {
   if (a === "imp-run") { importRun(); return; }
   if (a === "report-page") { const tr = $("#report .rp-track"); if (tr) tr.scrollTo({ left: +b.dataset.v * tr.clientWidth, behavior: "smooth" }); return; }
   if (a === "report-open") { logEvent("report_view", S.teamId, { match: b.dataset.id }); S.ui.reportPage = 0; S.ui.report = b.dataset.id; renderReport(); if (S.canWrite) requestReport(b.dataset.id); return; }
+  if (a === "preview-rewrite") { if (isAdmin()) requestPreview(b.dataset.id, true); return; }
   if (a === "season-rewrite") { if (isAdmin()) requestSeasonSummary(b.dataset.id, true); return; }
   if (a === "season-history") { S.ui.seasonHist = S.ui.seasonHist === b.dataset.id ? null : b.dataset.id; render(); return; }
   if (a === "report-rewrite") { if (S.ui.report && isAdmin()) requestReport(S.ui.report, true); return; }
@@ -3214,7 +3298,7 @@ document.addEventListener("click", e => {
     const id = S.view.matchId; if (S.ui.relineup?.id !== id || S.ui.relineup.step !== 2) return;
     S.ui.relineup = null; editMatch(x => { x.lineupFinal = false; delete x.lineupFinalAt; }); toast("Lineup reopened for editing"); return;
   }
-  if (a === "lock") { const id = S.view.matchId, m = S.matches[id]; if (!m) return; m.locked = true; m.lockedAt = Date.now(); if (!m.lineupFinal) { m.lineupFinal = true; m.lineupFinalAt = m.lockedAt; } S.ui.relineup = null; S.ui.unlock = null; persist("matches", id); render(); toast("Match locked"); requestReport(id); requestSeasonSummary(m.seasonId); return; }
+  if (a === "lock") { const id = S.view.matchId, m = S.matches[id]; if (!m) return; m.locked = true; m.lockedAt = Date.now(); if (!m.lineupFinal) { m.lineupFinal = true; m.lineupFinalAt = m.lockedAt; } S.ui.relineup = null; S.ui.unlock = null; persist("matches", id); render(); toast("Match locked"); requestReport(id); requestSeasonSummary(m.seasonId); const nx = nextUpcoming(m.seasonId); if (nx) requestPreview(nx); return; }
   if (/^unlock-(start|next|confirm)$/.test(a) && !isAdmin()) return;
   if (a === "unlock-start") { S.ui.unlock = { id: S.view.matchId, step: 1 }; render(); return; }
   if (a === "unlock-next") { S.ui.unlock = { id: S.view.matchId, step: 2 }; render(); return; }

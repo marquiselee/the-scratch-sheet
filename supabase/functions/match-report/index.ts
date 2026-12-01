@@ -1,6 +1,7 @@
 // The Scratch Sheet — "match-report" Edge Function.
 // Writes a locked match's headline, summary, highlights and lowlights with Claude and saves them
-// to public.match_reports. Also writes the season-so-far update on the Stats tab (action "season"). The Anthropic key lives only here, as the ANTHROPIC_API_KEY secret.
+// to public.match_reports. Also writes the season-so-far update on the Stats tab (action "season")
+// and previews of upcoming matches (action "preview"). The Anthropic key lives only here, as the ANTHROPIC_API_KEY secret.
 //
 // Deploy: Supabase → Edge Functions → Deploy a new function → Via Editor → name it match-report,
 // paste this file, Deploy. Then turn OFF "Verify JWT with legacy secret" in its settings
@@ -193,6 +194,75 @@ async function writeSeason(body: any, uid: string, asUser: any, KEY: string, url
   return json({ summary: rec });
 }
 
+// ---------- upcoming match preview: one per match, refreshed after another match in the season is locked ----------
+const FALLBACK_PREVIEW = `You write a short preview for a recreational 8-ball doubles pool league team's upcoming match. It sits on the match card in the team's app.
+Use only the facts given; never invent players, scores, records or history. Keep it friendly and never vulgar or offensive.
+Reply with one JSON object and nothing else: {"headline": string, "summary": string}
+- headline: at most 48 characters, no trailing period.
+- summary: 3 or 4 sentences, at most 480 characters: what's at stake, the history with this opponent if any, who to watch, and a send-off for the team.
+- Plain text only.`;
+async function writePreview(body: any, uid: string, asUser: any, KEY: string, url: string, service: string) {
+  const matchId = String(body.matchId || ""), force = !!body.force, facts = body.facts || {};
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(matchId)) return json({ error: "Bad match." }, 400);
+  // row-level security decides whether the caller can see this match
+  const { data: mt } = await asUser.from("matches").select("id,team_id,data").eq("id", matchId).maybeSingle();
+  if (!mt) return json({ error: "Match not found." }, 404);
+  const md = mt.data || {};
+  if (md.locked || md.forfeit || (md.games || []).some((g: any) => g && g.result)) return json({ error: "This match has started; previews are for upcoming matches." }, 409);
+  const { data: rows } = await asUser.from("matches").select("sid:data->>seasonId,locked:data->>locked,lockedAt:data->>lockedAt").eq("team_id", mt.team_id);
+  const locks = (rows || []).filter((r: any) => r.sid === md.seasonId && r.locked === "true" && Number(r.lockedAt)).map((r: any) => Number(r.lockedAt));
+  const asOf = locks.length ? Math.max(...locks) : 0;
+  const opponent = String(md.opponent || "");
+  if (Number(facts.asOf) !== asOf || String(facts.match?.opponent ?? "") !== opponent) return json({ error: "The season changed. Reopen the match." }, 409);
+
+  const admin = createClient(url, service, { auth: { persistSession: false } });
+  const { data: prev } = await admin.from("match_previews").select("*").eq("match_id", matchId).maybeSingle();
+  const current = prev && Number(prev.as_of) >= asOf && (prev.data?.opponent || "") === opponent;
+  if (current && !force) return json({ preview: prev });
+  const [{ data: who }, { data: tm }] = await Promise.all([
+    admin.from("admins").select("role,league_id").eq("user_id", uid).maybeSingle(),
+    admin.from("teams").select("league_id").eq("id", mt.team_id).maybeSingle(),
+  ]);
+  const unlimited = who?.role === "owner" || (who?.role === "league" && who.league_id === tm?.league_id);
+  if (force && current && !unlimited && prev.gen_count >= MAX_SEASON_REWRITES) return json({ preview: prev, error: "This preview has been rewritten as many times as it can be." }, 429);
+
+  // voice: rotate, avoiding the team's latest previews, match reports and season update
+  const [{ data: rp }, { data: rr }, { data: ss }] = await Promise.all([
+    admin.from("match_previews").select("data").eq("team_id", mt.team_id).order("updated_at", { ascending: false }).limit(4),
+    admin.from("match_reports").select("data").eq("team_id", mt.team_id).order("updated_at", { ascending: false }).limit(3),
+    admin.from("season_summaries").select("data").eq("team_id", mt.team_id).eq("season_id", String(md.seasonId || "")).maybeSingle(),
+  ]);
+  const used = new Set([...(rp || []), ...(rr || [])].map((r: any) => r.data?.voice).concat(ss?.data?.voice, prev?.data?.voice).filter(Boolean));
+  const P = await prompts(url, service), VOICES = await voicesList(url, service);
+  const pool = VOICES.filter(v => !used.has(v.name));
+  const voice = (pool.length ? pool : VOICES)[Math.floor(Math.random() * (pool.length || VOICES.length))];
+  const system = (P.preview_system || FALLBACK_PREVIEW) + (P.report_voice_note || FALLBACK_VOICE_NOTE).replaceAll("{name}", voice.name).replaceAll("{style}", voice.style);
+  const pick = (d: any) => d?.summary ? { headline: d.headline, summary: d.summary } : null;
+  const avoid = {
+    earlierPreviewOfThisMatch: pick(prev?.data) || undefined,
+    otherRecentPreviews: (rp || []).map((r: any) => pick(r.data)).filter(Boolean).slice(0, 3),
+    recentReports: (rr || []).map((r: any) => pick(r.data)).filter(Boolean),
+    seasonUpdate: pick(ss?.data) || undefined,
+  };
+  const { asOf: _a, ...matchFacts } = facts;
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: MODEL, max_tokens: 2000, system,
+      messages: [{ role: "user", content: `Facts for the match preview:\n${JSON.stringify({ ...matchFacts, alreadyWritten: avoid })}\n\nReply with the JSON object only.` }] }),
+  });
+  if (!res.ok) { const t = await res.text(); console.error("anthropic preview", res.status, t.slice(0, 800)); let msg = t.slice(0, 200); try { msg = JSON.parse(t)?.error?.message || msg; } catch { /* plain */ } return json({ error: `Anthropic API ${res.status}: ${msg}` }, 502); }
+  const out = await res.json();
+  const txt = (out.content || []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("").replace(/```(?:json)?/gi, "");
+  let ai: any; try { ai = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)); } catch { console.error("unparsed preview", out.stop_reason, txt.slice(0, 1500)); return json({ error: `Claude's reply wasn't readable (stop: ${out.stop_reason}).` }, 502); }
+  const data = { headline: str(ai.headline, 60).replace(/[.!]+$/, ""), summary: str(ai.summary, 600), voice: voice.name, opponent };
+  if (!data.summary) return json({ error: "Claude's reply was missing the preview." }, 502);
+  const rec = { match_id: matchId, team_id: mt.team_id, as_of: asOf, data, model: MODEL, gen_count: current ? (prev.gen_count || 0) + 1 : 1, updated_at: new Date().toISOString() };
+  const { error: we } = await admin.from("match_previews").upsert(rec);
+  if (we) { console.error("save preview", we); return json({ error: /match_previews/.test(we.message || "") ? "The database is missing update 016." : "Couldn't save the preview." }, 500); }
+  return json({ preview: rec });
+}
+
 // ---------- league schedule reading (fallback for layouts the app can't parse itself) ----------
 
 
@@ -245,6 +315,7 @@ Deno.serve(async (req) => {
 
     const body = await req.json().catch(() => ({}));
     if (body.action === "schedule") return await readSchedule(body, u.user.id, KEY, url, service);
+    if (body.action === "preview") return await writePreview(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "season") return await writeSeason(body, u.user.id, asUser, KEY, url, service);
     if (body.action === "visit") return await recordVisit(req, body, asUser, url, service);
     const matchId = String(body.matchId || ""), force = !!body.force, facts = body.facts || {};
