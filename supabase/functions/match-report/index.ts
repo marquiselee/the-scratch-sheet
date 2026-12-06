@@ -354,7 +354,15 @@ const sameScore = (a: any, b: any) => a && b && a.w === b.w && a.l === b.l;
 const uid = () => crypto.randomUUID().replace(/-/g, "").slice(0, 20);
 const blankGames = () => Array.from({ length: 5 }, () => ({ p: ["", ""], opp: [], result: "" }));
 
-type Plan = { teams: any[]; creates: any[]; fills: any[]; flags: any[]; summary: any };
+type Plan = { teams: any[]; creates: any[]; fills: any[]; flags: any[]; summary: any; seeds: any[] };
+// playoff notes like "A8 vs A1" (away vs home) or "C6/C3 winner vs C2": bracket letters + seed for each named side
+const seedTok = (s: string) => { const m = String(s || "").trim().match(/^([A-Za-z]{0,3})\s*#?(\d{1,2})$/); return m ? { bracket: m[1].toUpperCase(), seed: Number(m[2]) } : null; };
+function noteSeeds(g: LaGame) {
+  const parts = String(g.note || "").split(/\s+vs\.?\s+/i); if (parts.length !== 2) return { away: null, home: null, bracket: "" };
+  const a = seedTok(parts[0]), h = seedTok(parts[1]);
+  const bracket = a?.bracket || h?.bracket || (parts.join(" ").match(/\b([A-Za-z]{1,3})\d/) || [])[1]?.toUpperCase() || "";
+  return { away: g.away && a ? a : null, home: g.home && h ? h : null, bracket };
+}
 // teams: league teams with {id,name,aliases,la_team_id}; matches: this season's matches {id,team_id,data}; flagsPrev: existing flags
 function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[], seasonId: string, source: string): Plan {
   // 1) LeagueApps teams → app teams: saved id first, then name/alias match, else a new team
@@ -398,6 +406,11 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
   const used = new Set<string>();
   const flagSeen = (matchId: string, kind: string, la: any) => flagsPrev.some(f => f.match_id === matchId && f.kind === kind && (f.status === "ignored" || f.status === "open") && canon(f.la_value) === canon(la));
   const sorted = [...games].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.id.localeCompare(b.id));
+  // seeds: each team's first playoff game that names its seed
+  const seeds = new Map<string, { bracket: string; seed: number }>();
+  for (const g of sorted) { if (!g.playoff) continue; const ns = noteSeeds(g);
+    if (ns.away && g.away && !seeds.has(g.away.id)) seeds.set(g.away.id, ns.away);
+    if (ns.home && g.home && !seeds.has(g.home.id)) seeds.set(g.home.id, ns.home); }
   for (const g of sorted) {
     for (const [us, them] of [[g.home, g.away], [g.away, g.home]] as [LaSide | null, LaSide | null][]) {
       if (!us) continue;
@@ -421,7 +434,7 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
         creates.push({ id: uid(), team_key: tp.key, la_game: g.id, data: {
           date: g.date, ...(g.time ? { time: g.time } : {}), opponent: opp, ...(g.table ? { table: g.table } : {}),
           roster: [], games: blankGames(), comment: "", names: {}, created: Date.now() + creates.length, imported: "LeagueApps", la,
-          ...(g.playoff ? { playoff: true, poRound: g.type } : {}), ...(g.note ? { laNote: g.note } : {}),
+          ...(g.playoff ? { playoff: true, poRound: g.type } : {}), ...(g.note ? { laNote: g.note } : {}), ...(g.playoff && noteSeeds(g).bracket ? { laBracket: noteSeeds(g).bracket } : {}),
           ...(score ? { official: { ...score, src: "leagueapps", ...(g.status === "forfeit" ? { forfeit: true } : {}) } } : {}),
           ...(g.status === "cancelled" ? { cancelled: true, cancelledAt: Date.now() } : {}) } });
         continue;
@@ -437,6 +450,7 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
       if (g.table && !d.table) set.table = g.table;
       if (g.playoff && !d.playoff) { set.playoff = true; if (!d.poRound) set.poRound = g.type; }
       if (g.note && g.note !== d.laNote) set.laNote = g.note;
+      if (g.playoff) { const bk = noteSeeds(g).bracket; if (bk && bk !== d.laBracket) set.laBracket = bk; }
       if (Object.keys(moved).length) {
         const lv = moved, av = { date: d.date || "", time: d.time || "", opponent: d.opponent || "" };
         if (!flagSeen(hit.id, "moved", lv)) flags.push({ match_id: hit.id, team_key: tp.key, kind: "moved", la_game: g.id, app_value: av, la_value: lv });
@@ -455,7 +469,7 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
       if (Object.keys(set).length) fills.push({ id: hit.id, team_key: tp.key, set, date: g.date, opponent: opp || d.opponent || "", locked: !!d.locked });
     }
   }
-  const realFill = (f: any) => Object.keys(f.set).some(k => k !== "la" && k !== "laNote");
+  const realFill = (f: any) => Object.keys(f.set).some(k => k !== "la" && k !== "laNote" && k !== "laBracket");
   const summary = {
     games: games.length, source,
     teams_new: teamPlan.filter(t => !t.existing_id).map(t => t.name),
@@ -466,10 +480,11 @@ function planSync(games: LaGame[], teams: any[], matches: any[], flagsPrev: any[
     details_filled: fills.filter(f => ["date", "time", "opponent", "table", "playoff"].some(k => k in f.set)).length,
     cancelled: fills.filter(f => f.set.cancelled).length + creates.filter(c => c.data.cancelled).length,
     linked: fills.filter(f => f.set.la).length,
-    fill_list: fills.filter(realFill).slice(0, 60).map(f => ({ team: keyTeam.get(f.team_key)?.name, date: f.date, opponent: f.opponent, what: Object.keys(f.set).filter(k => k !== "la" && k !== "laNote" && k !== "cancelledAt" && k !== "poRound") })),
+    fill_list: fills.filter(realFill).slice(0, 60).map(f => ({ team: keyTeam.get(f.team_key)?.name, date: f.date, opponent: f.opponent, what: Object.keys(f.set).filter(k => k !== "la" && k !== "laNote" && k !== "laBracket" && k !== "cancelledAt" && k !== "poRound") })),
+    seeds: seeds.size,
     flags: flags.map(f => ({ team: keyTeam.get(f.team_key)?.name, kind: f.kind, app: f.app_value, la: f.la_value })),
   };
-  return { teams: teamPlan, creates, fills, flags, summary };
+  return { teams: teamPlan, creates, fills, flags, summary, seeds: [...seeds].map(([la, v]) => ({ la, ...v })) };
 }
 
 async function laSync(admin: any, seasonId: string, apply: boolean, source: string, uidUser: string | null, cron = false) {
@@ -497,11 +512,22 @@ async function laSync(admin: any, seasonId: string, apply: boolean, source: stri
   plan.summary.season = sz.name;
   if (!apply) return json({ summary: plan.summary });
   const nothing = !plan.creates.length && !plan.fills.length && !plan.flags.length && !plan.teams.some(t => !t.existing_id || t.link);
-  if (nothing) { await admin.from("league_seasons").update({ la_last_sync: new Date().toISOString(), la_last_error: null }).eq("id", seasonId); return json({ summary: plan.summary, applied: { nothing: true } }); }
+  // playoff seeds from LeagueApps: fill in, or flag where an admin's entry differs
+  const applySeeds = async () => {
+    if (!plan.seeds.length) return {};
+    const { data: st2 } = await admin.from("season_teams").select("team_id,la_team_id").eq("season_id", seasonId);
+    const byLa = new Map((st2 || []).filter((x: any) => x.la_team_id).map((x: any) => [x.la_team_id, x.team_id]));
+    const seeds = plan.seeds.filter(x => byLa.has(x.la)).map(x => ({ team: byLa.get(x.la), bracket: x.bracket, seed: x.seed }));
+    const { data, error } = await admin.rpc("la_apply_seeds", { p_season: seasonId, p_seeds: seeds });
+    if (error) console.error("la_apply_seeds", error.message);   // before update 019: seeds are skipped
+    return data || {};
+  };
+  if (nothing) { const sd = await applySeeds(); await admin.from("league_seasons").update({ la_last_sync: new Date().toISOString(), la_last_error: null }).eq("id", seasonId); return json({ summary: plan.summary, applied: { nothing: !sd.seeds_set && !sd.seed_flags, ...sd } }); }
   const { data: res, error } = await admin.rpc("la_apply", { p_league: sz.league_id, p_season: seasonId, p_source: source, p_user: uidUser,
     p_teams: plan.teams, p_creates: plan.creates, p_fills: plan.fills, p_flags: plan.flags, p_summary: plan.summary });
   if (error) { console.error("la_apply", error); return json({ error: /la_apply|import_batches|la_site|season_teams/.test(error.message || "") ? "The database is missing update 018." : error.message }, 500); }
-  return json({ summary: plan.summary, applied: res });
+  const sd = await applySeeds();
+  return json({ summary: plan.summary, applied: { ...res, ...sd } });
 }
 async function laCron(url: string, service: string) {
   const admin = createClient(url, service, { auth: { persistSession: false } });

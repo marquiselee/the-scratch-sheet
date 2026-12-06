@@ -13,6 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest?v=27">
 <meta name="apple-mobile-web-app-title" content="Scratch Sheet">
 <!-- Changelog
+  v79 2026-12-06: Standings: Regular season | Playoffs switch with brackets, rounds, seeds and statuses (any format); League tab playoff settings (format, bracket names, seeds). LeagueApps differences alert league and team admins (badge, banner, card notes); a league setting lets team admins resolve their own. Coin flip on the Matches page (8-ball / crest coin, sound, Android buzz, counted in site stats). Needs migration 019, the playoff prompt SQL and the updated match-report function.
   v78 2026-12-01: Sign-in has a Season picker (newest first, current by default) to reach past seasons' teams. Seasons are independent (no team carry-over); LeagueApps link per season, daily update for the current season only, stopping 3 weeks after its last game. New Standings tab: full/division standings worked out in the app (W–L–T, pct, matches behind, games record, game %, diff, streak, last 5, movement per round), result conflicts for league admins to settle, divisions set on the League tab, and a per-team Claude standings update. Season updates and previews now know the standings. Needs migration 018, the standings prompt SQL and the updated match-report function.
   v77 2026-12-01: League tab: LeagueApps schedule sync (link, Refresh with summary + Apply, daily auto-update, flags with Update/Ignore, undoable import history incl. Excel). Official scores and cancelled matches. Claude previews and season updates write themselves only for the team's own users; league/site admins get Write buttons. Needs migration 017, the daily-job SQL, the prompt update and the updated match-report function.
   v76 2026-12-01: Upcoming match cards get a Claude-written preview / pep talk (head-to-head history, form, who to watch). Written once per card, refreshed only after another match is locked. Needs migration 016 and the updated match-report function.
@@ -277,7 +278,43 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .mprev-empty{grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .div-f input{max-width:220px}
 @media (max-width:640px){.std-wrap::before{content:attr(data-hint);display:block;padding:0 16px 6px;font-size:11.5px;color:var(--muted);text-align:right}}
-.std-seg{display:inline-grid;grid-template-columns:1fr 1fr;margin-bottom:10px}
+.alert-banner{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;border:1px solid color-mix(in srgb,#d9a13b 55%,transparent);background:color-mix(in srgb,#d9a13b 14%,var(--surface));font-size:14px}
+.flag-note{margin:8px 0 0;padding:8px 10px;border-radius:10px;font-size:13px;background:color-mix(in srgb,#d9a13b 14%,transparent);border-left:3px solid #d9a13b}
+.nbadge{display:inline-block;min-width:16px;height:16px;line-height:16px;margin-left:4px;padding:0 4px;border-radius:8px;background:#c0392b;color:#fff;font:700 10px/16px var(--f-body);vertical-align:top}
+.coin-btn{display:inline-flex;gap:6px;align-items:center;font-size:13px;padding:6px 12px;min-height:34px}
+.coin-layer{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);display:grid;place-items:center;padding:16px}
+.coin-layer[hidden]{display:none}
+.coin-panel{width:min(360px,100%);background:var(--surface);color:var(--ink);border-radius:18px;padding:16px;display:grid;gap:12px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.coin-stage{height:230px;display:grid;place-items:center;perspective:900px}
+.coin-toss.go{animation:coinToss 1.1s cubic-bezier(.3,.6,.4,1)}
+@keyframes coinToss{0%{transform:translateY(0) scale(1)}45%{transform:translateY(-70px) scale(1.12)}100%{transform:translateY(0) scale(1)}}
+.coin{width:190px;height:190px;position:relative;transform-style:preserve-3d;transition:transform 1.1s cubic-bezier(.2,.65,.25,1)}
+.coin-face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:50%;box-shadow:0 8px 18px rgba(0,0,0,.35)}
+.coin-face svg{width:100%;height:100%;display:block}
+.coin-face.back{transform:rotateX(180deg)}
+.coin-result{text-align:center;font:700 26px var(--f-display,var(--f-body));min-height:34px;letter-spacing:.02em}
+.coin-hist{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+i.ch{font-style:normal;display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;font:700 11px/20px var(--f-body);background:#111;color:#fff}
+i.ch.T{background:#7a1f2b}
+@media (prefers-reduced-motion:reduce){.coin{transition-duration:.01s}.coin-toss.go{animation:none}}
+.po-bracket{display:grid;gap:12px}
+.po-champ{font-weight:700;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,#d8b65a 22%,transparent)}
+.po-round{display:grid;gap:8px}
+.po-game{border:1px solid var(--line);border-radius:12px;padding:8px 10px;display:grid;gap:4px}
+.po-game.mine{border-color:var(--cloth);box-shadow:inset 3px 0 0 var(--cloth)}
+.po-side{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;font-size:14.5px}
+.po-side.won{font-weight:700}.po-side.lost{color:var(--muted)}.po-side.me .po-name{text-decoration:underline;text-decoration-color:var(--cloth);text-underline-offset:3px}
+.po-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.po-seed{font:600 11.5px var(--f-mono,ui-monospace);color:var(--muted)}
+.po-trow{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.po-trow.me{font-weight:700}
+.po-st{font-size:12px;padding:2px 8px;border-radius:10px;background:color-mix(in srgb,var(--cloth) 16%,transparent)}
+.po-st.out{background:color-mix(in srgb,var(--muted) 16%,transparent);color:var(--muted)}.po-st.champ{background:color-mix(in srgb,#d8b65a 30%,transparent)}
+.po-seed-grid{display:grid;grid-template-columns:minmax(0,1fr) 70px 70px;gap:6px 8px;align-items:center;margin:8px 0}
+.po-seed-grid input{width:100%}
+.po-tn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.po-name-f{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;align-items:center;margin-top:6px}
+.std-seg{display:grid;grid-template-columns:1fr 1fr;width:100%;margin-bottom:10px}
 .std-seg button[aria-pressed="true"]{background:var(--cloth);color:#fff}
 .std-panel{padding-left:0;padding-right:0}
 .std-panel h3{padding:0 16px}
@@ -853,6 +890,7 @@ async function loadTeam(teamId) {
     })
     .subscribe();
   // season updates: their own channel too
+  loadAlerts();
   sumChan = sb.channel("seasonsum-" + teamId)
     .on("postgres_changes", { event: "*", schema: "public", table: "season_summaries", filter: `team_id=eq.${teamId}` }, p => {
       if (p.eventType === "DELETE") delete S.seasonSums[p.old?.season_id]; else if (p.new?.season_id) S.seasonSums[p.new.season_id] = p.new;
@@ -981,7 +1019,7 @@ function deviceKind() {
 const logEvent = (type, team, meta) => { try { sb.rpc("log_event", { p_type: type, p_team: team || null, p_device: deviceId(), p_meta: meta || {} }).then(() => {}, () => {}); } catch (e) {} };
 
 /* ---------- Home Screen install + fresh versions ---------- */
-const APP_VERSION = "v78";   // bump with each release; open apps compare it with the live page and offer a reload
+const APP_VERSION = "v79";   // bump with each release; open apps compare it with the live page and offer a reload
 let installEvt = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if (S.phase === "app") render(); });
 window.addEventListener("appinstalled", () => { logEvent("installed", S.teamId); installEvt = null; S.installed = true; if (S.phase === "app") render(); toast("Added to your Home Screen."); });
@@ -1070,7 +1108,7 @@ function render() {
         ${seasons.length > 1 ? `<select id="season-pick" aria-label="Season" style="width:auto">${seasons.map(x => `<option value="${x.id}" ${x.id === sid ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>` : ""}
       </div>
     </div>
-    <nav style="--n:${tabs.length}">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-current="${S.view.tab === k}"${k === "rules" ? ' class="push"' : ""}>${l}</button>`).join("")}</nav>
+    <nav style="--n:${tabs.length}">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-current="${S.view.tab === k}"${k === "rules" ? ' class="push"' : ""}>${l}${k === "league" && isLeagueRole() && S.alerts?.list.length ? `<span class="nbadge" aria-label="${S.alerts.list.length} to review">${S.alerts.list.length}</span>` : k === "admin" && !isLeagueRole() && S.alerts?.team.length ? `<span class="nbadge">${S.alerts.team.length}</span>` : ""}</button>`).join("")}</nav>
   </header>
   <main>
     ${S.pinDefault && S.teamId && !["league", "rules", "site"].includes(S.view.tab) ? viewPinGate() : ""}
@@ -1144,7 +1182,7 @@ function previewFacts(id) {
       ourPlayers: Object.values(h2hPlayers).sort((a, b) => b.won - a.won).slice(0, 5) } : "first meeting",
     checkedIn: present.length ? present : undefined, lineup: pairs.length ? pairs : undefined,
     team: sf.team, league: sf.league, season: sf.season, city: sf.city, stage: sf.stage, matchesPlayed: sf.matchesPlayed,
-    record: sf.record, streak: sf.streak, lastMatch: sf.latestMatch, standings: sf.standings,
+    record: sf.record, streak: sf.streak, lastMatch: sf.latestMatch, standings: sf.standings, playoffs: sf.playoffs,
     opponentStanding: (() => { const aa = standingsAll(); const o = aa?.now.full.find(x => stKey(x.name) === stKey(m.opponent)); return o && o.mp ? { rank: o.rank, of: aa.now.full.length, record: `${o.W}–${o.L}${o.T ? "–" + o.T : ""}`, gamesRecord: `${o.gw}–${o.gl}`, division: o.division || undefined, streak: o.streak || undefined } : undefined; })(), trend: sf.trend, players: sf.players, pairs: sf.pairs, playoffStatus: sf.playoffStatus,
     recentNotes: sf.recentNotes,
   };
@@ -1202,6 +1240,7 @@ function currentCard(m, compact) {
         <div class="small muted">${n ? `${n} present` : "Nobody checked in yet"}${m.locked ? ' · <span class="tag"><span class="lock-ico" aria-hidden="true"></span>Locked</span>' : m.lineupFinal ? ' · <span class="tag">Lineup final</span>' : ""}</div></div>
       <div class="score">${m.cancelled ? `<span class="res cx">Cancelled</span>` : `<b>${m.forfeit ? "FF" : sc.w + "–" + sc.l}</b>${sc.res ? `<span class="res ${sc.res}">${resLabel(sc.res)}</span>` : ""}${sc.official ? `<span class="small muted">Official score</span>` : ""}`}</div>
     </div>`}
+    ${flagNote(m)}
     ${viewPreview(m)}
     ${compact ? `<div class="cur-split"><div class="cur-col"><div class="cur-col-h">Matches</div><div class="cur-games">${games}</div></div><div class="cur-div" aria-hidden="true"></div><div class="cur-col"><div class="cur-col-h">Scratches${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</div>${scrTable(m)}</div></div>` : `<div class="cur-games">${games}</div>`}
     ${compact ? "" : (m.scratches || []).length ? `<div class="cur-scr">${m.scratches.slice().reverse().map(x => `<span class="scr">${m.locked ? "" : `<button class="scr-edit w" data-act="edit-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Edit scratch">`}G${x.game + 1} · <b>${esc(pName(m.seasonId, x.player, m))}</b> · ${scrLabel(x.type)}${m.locked ? "" : ` <span class="pen" aria-hidden="true">✎</span></button><button class="x w" data-act="rm-scratch" data-m="${m.id}" data-id="${x.id}" aria-label="Remove scratch">×</button>`}</span>`).join("")}</div>` : ""}
@@ -1223,8 +1262,9 @@ function viewMatches(sid) {
     </button>${m.locked || m.cancelled ? `<button class="btn scr-btn rep-btn rep-stack" data-act="report-open" data-id="${m.id}" title="View the match report">${REPORT_ICON}Match Report</button>` : `<button class="btn w scr-btn" data-act="scratch" data-m="${m.id}" ${(m.roster || []).length ? "" : "disabled"} title="${!(m.roster || []).length ? "Check in players first" : "Log a scratch for this match"}">Log scratch${(m.scratches || []).length ? ` <span class="muted">${m.scratches.length}</span>` : ""}</button>`}</div>${open ? `<div class="mexp">${currentCard(m, true)}</div>` : ""}</div>`;
   }).join("");
   return `
+  ${viewAlertBanner()}
   <section style="display:grid;gap:12px">
-    <div class="row spread"><h2>${cur ? cur.title : "Next Match"}</h2></div>
+    <div class="row spread"><h2>${cur ? cur.title : "Next Match"}</h2><button class="btn coin-btn" data-act="coin-open" title="Flip a coin">${COIN_ICON}<span>Coin flip</span></button></div>
     ${cur ? cur.ms.map(m => currentCard(m)).join("") : `<div class="panel empty"><p>No matches yet this season. Add one with its date and it shows up here.</p><button class="btn primary w" data-act="new-match">Add Match</button></div>`}
   </section>
   <div class="row spread"><h2>Matches</h2><button class="btn primary w" data-act="new-match">Add Match</button></div>
@@ -1679,6 +1719,7 @@ function seasonFacts(sid) {
     players, pairs: pairList.slice(0, 4),
     upcoming: { matchesLeft: upcoming.length, next: upcoming[0] ? { date: upcoming[0].date || "", opponent: upcoming[0].opponent || "TBD", playoff: upcoming[0].playoff ? (upcoming[0].poRound || "playoffs") : undefined } : null, nextIsToday: upcoming[0]?.date === today || undefined },
     standings: standingFor(S.teamId) || undefined,
+    playoffs: playoffFor(S.teamId) || undefined,
     playoffStatus: champs ? "won the league championship" : elim ? "eliminated from the playoffs; season over" : po.length ? "alive in the playoffs" : null,
     recentNotes: notes.length ? notes : undefined,
   };
@@ -1747,7 +1788,7 @@ function standingsCalc(data) {
     return bs >= 0.85 ? best : null;
   };
   // each team's view of each match: its result if it's final
-  const persp = (data.matches || []).filter(m => !m.playoff && byId[m.team]).map(m => {
+  const persp = (data.matches || []).filter(m => byId[m.team]).map(m => {
     const o = m.official, useO = o && (o.override || (!m.w && !m.l && !m.forfeit));
     let w = useO ? Number(o.w) || 0 : m.w, l = useO ? Number(o.l) || 0 : m.l, res = "";
     if (m.forfeit) res = m.forfeit === "us" ? "L" : "W";
@@ -1765,7 +1806,9 @@ function standingsCalc(data) {
   for (const [k, ps] of Object.entries(groups)) {
     const fin = ps.filter(p => p.final), cx = ps.some(p => p.cancelled);
     const any = ps[0];
-    const g = { key: k, date: any.date || "", time: any.time || "", a: any.team, b: any.opp || ps.find(p => p !== any)?.team || null, cancelled: cx && !fin.length };
+    const g = { key: k, date: any.date || "", time: any.time || "", a: any.team, b: any.opp || ps.find(p => p !== any)?.team || null, cancelled: cx && !fin.length,
+      playoff: ps.some(p => p.playoff), round: ps.find(p => p.round)?.round || "", bracket: ps.find(p => p.bracket)?.bracket || "", note: ps.find(p => p.note)?.note || "",
+      side: ps.find(p => p.po_side)?.po_side || "", table: ps.find(p => p.table)?.table || "" };
     if (!fin.length) { games.push({ ...g, final: false }); continue; }
     let pick = fin.length === 1 ? fin[0] : null;
     if (fin.length > 1) {
@@ -1784,14 +1827,14 @@ function standingsRounds(calc) {
   const today = todayISO(), per = {}, perTeamDay = {};
   calc.games.forEach(g => { [g.a, g.b].filter(Boolean).forEach(t => perTeamDay[g.date + t] = (perTeamDay[g.date + t] || 0) + 1); });
   const tourney = new Set(Object.entries(perTeamDay).filter(([, c]) => c >= 3).map(([k]) => k.slice(0, 10)));
-  calc.games.forEach(g => { if (!g.date) return; const k = tourney.has(g.date) ? g.date + "@" + (g.time || "") : g.date; (per[k] ||= []).push(g); g.round = k; });
-  return Object.keys(per).sort().map(k => ({ key: k, games: per[k], done: per[k].every(g => g.final || g.cancelled) || k.slice(0, 10) < today, any: per[k].some(g => g.final),
+  calc.games.forEach(g => { if (!g.date) return; const k = tourney.has(g.date) ? g.date + "@" + (g.time || "") : g.date; (per[k] ||= []).push(g); g.rkey = k; });
+  return Object.keys(per).sort().map(k => ({ key: k, games: per[k], done: per[k].every(g => g.final || g.cancelled || (g.playoff && (!g.a || !g.b))) || k.slice(0, 10) < today, any: per[k].some(g => g.final), playoff: per[k].every(g => g.playoff),
     label: (() => { const [d, t] = k.split("@"); const dd = new Date(d + "T12:00"); return dd.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + (t ? " · " + fmtTime(t) : ""); })() }));
 }
 function standingsTable(calc, uptoKey, division) {
   const rows = {};
   calc.teams.filter(t => division == null || (t.division || "") === division).forEach(t => rows[t.id] = { id: t.id, name: t.name, division: t.division || "", mp: 0, W: 0, L: 0, T: 0, gw: 0, gl: 0, seq: [] });
-  calc.games.filter(g => g.final && (!uptoKey || (g.round || "") <= uptoKey)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).forEach(g => {
+  calc.games.filter(g => g.final && !g.playoff && (!uptoKey || (g.rkey || "") <= uptoKey)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).forEach(g => {
     const side = (t, w, l, res) => { const r = rows[t]; if (!r) return; r.mp++; r[res]++; r.gw += w; r.gl += l; r.seq.push(res); };
     side(g.a, g.aw, g.al, g.ares);
     if (g.b) side(g.b, g.al, g.aw, g.ares === "W" ? "L" : g.ares === "L" ? "W" : "T");
@@ -1809,14 +1852,17 @@ function standingsAll() {
   const st = S.stand; if (!st?.data) return null;
   if (st.calc) return st.calc;
   const calc = standingsCalc(st.data), rounds = standingsRounds(calc);
-  const doneR = rounds.filter(r => r.done && r.any), cur = doneR[doneR.length - 1] || null, prevR = doneR[doneR.length - 2] || null;
+  // the summary follows every completed round (playoff nights too); ▲▼ movement follows regular-season rounds
+  const doneAll = rounds.filter(r => r.done && r.any), doneR = doneAll.filter(r => !r.playoff);
+  const cur = doneR[doneR.length - 1] || null, prevR = doneR[doneR.length - 2] || null, last = doneAll[doneAll.length - 1] || null;
   const divisions = [...new Set(calc.teams.map(t => t.division || "").filter(Boolean))].sort();
   const make = upto => ({ full: standingsTable(calc, upto, null), divs: Object.fromEntries(divisions.map(d => [d, standingsTable(calc, upto, d)])) });
   const now = make(null), before = prevR ? make(prevR.key) : null, after = cur ? make(cur.key) : null;
   // movement: the last completed round against the one before it
   const move = (tbl, aTbl, bTbl) => tbl.forEach(r => { const x = aTbl?.find(y => y.id === r.id), p = bTbl?.find(y => y.id === r.id); r.move = x && p && p.mp ? p.rank - x.rank : 0; });
   move(now.full, after?.full, before?.full); divisions.forEach(d => move(now.divs[d], after?.divs[d], before?.divs[d]));
-  st.calc = { ...calc, rounds, cur, prevR, divisions, now };
+  st.calc = { ...calc, rounds, cur, prevR, last, divisions, now, format: st.data.po_format || "", bracketNames: st.data.bracket_names || {} };
+  st.calc.po = playoffsCalc(st.calc);
   return st.calc;
 }
 // a team's place, for Claude (season updates, previews, standings summary)
@@ -1832,7 +1878,7 @@ function standingFor(teamId) {
 // per-team Claude standings summary: written when the team's own members open Standings after a round
 const stdPending = new Set(), stdTried = new Set();
 function standingsFacts(teamId) {
-  const a = standingsAll(); if (!a?.cur) return null;
+  const a = standingsAll(); if (!a?.last) return null;
   const me = standingFor(teamId); if (!me) return null;
   const tbl = me.division ? a.now.divs[me.division] : a.now.full, i = tbl.findIndex(x => x.id === teamId);
   const row = x => ({ rank: x.rank, team: x.id === teamId ? `${x.name} (us)` : x.name, record: `${x.W}–${x.L}${x.T ? "–" + x.T : ""}`, games: `${x.gw}–${x.gl}`, behind: x.mb, moved: x.move || 0, streak: x.streak || undefined });
@@ -1840,8 +1886,10 @@ function standingsFacts(teamId) {
   const nextOpp = next && a.now.full.find(x => stKey(x.name) === stKey(next.opponent));
   return {
     team: S.team.name, league: S.league?.name || "", season: S.seasons[curSeasonId()]?.name || "",
-    round: { label: a.cur.label, completedRounds: a.rounds.filter(r => r.done && r.any).length, roundsLeft: a.rounds.filter(r => !r.done).length },
+    round: { label: a.last.label, completedRounds: a.rounds.filter(r => r.done && r.any).length, roundsLeft: a.rounds.filter(r => !r.done).length },
     us: { ...me },
+    stage: a.po?.started ? "playoffs" : "regular season",
+    playoffs: playoffFor(teamId) || undefined,
     table: (me.division ? `${me.division} division` : "full league") + " standings",
     top: tbl.slice(0, 3).map(row), aroundUs: tbl.slice(Math.max(0, i - 2), i + 3).map(row),
     biggestMovers: a.now.full.filter(x => x.move).sort((x, y) => Math.abs(y.move) - Math.abs(x.move)).slice(0, 3).map(row),
@@ -1849,21 +1897,21 @@ function standingsFacts(teamId) {
   };
 }
 async function requestStandingsSummary(force) {
-  const sid = curSeasonId(), a = standingsAll(); if (!sid || !a?.cur || !S.teamId || stdPending.has(sid)) return;
-  const cur = S.stdSums?.[sid], key = sid + ":" + a.cur.key;
-  if (!force && ((cur && cur.round_key === a.cur.key) || stdTried.has(key))) return;
+  const sid = curSeasonId(), a = standingsAll(); if (!sid || !a?.last || !S.teamId || stdPending.has(sid)) return;
+  const cur = S.stdSums?.[sid], key = sid + ":" + a.last.key;
+  if (!force && ((cur && cur.round_key === a.last.key) || stdTried.has(key))) return;
   const facts = standingsFacts(S.teamId); if (!facts) return;
   stdPending.add(sid); stdTried.add(key); render();
   try {
-    const { data, error } = await sb.functions.invoke("match-report", { body: { action: "standings", teamId: S.teamId, seasonId: sid, roundKey: a.cur.key, force: !!force, facts } });
+    const { data, error } = await sb.functions.invoke("match-report", { body: { action: "standings", teamId: S.teamId, seasonId: sid, roundKey: a.last.key, force: !!force, facts } });
     if (data?.summary) (S.stdSums ||= {})[sid] = data.summary;
     else if (force) { let why = data?.error; try { why ||= (await error?.context?.json?.())?.error; } catch (e) {} toast("Standings update: " + (why || error?.message || "Claude couldn't be reached")); }
   } catch (e) { if (force) toast("Standings update: Claude couldn't be reached."); }
   stdPending.delete(sid); render();
 }
 function viewStandingsSummary(a, sid) {
-  if (!S.teamId || !a.cur || !standingFor(S.teamId)) return "";
-  const cur = S.stdSums?.[sid], busyNow = stdPending.has(sid), current = cur && cur.round_key === a.cur.key;
+  if (!S.teamId || !a.last || !standingFor(S.teamId)) return "";
+  const cur = S.stdSums?.[sid], busyNow = stdPending.has(sid), current = cur && cur.round_key === a.last.key;
   if (!current && S.stdSums?._loaded && S.canWrite && !isLeagueRole()) setTimeout(() => requestStandingsSummary(), 0);
   if (!cur?.data?.summary) return busyNow ? `<section class="panel season-sum"><div class="eyebrow">Where we stand</div><p class="small muted rp-writing" style="margin:0">Claude is reading the table…</p></section>`
     : isLeagueRole() ? `<section class="panel season-sum"><div class="row spread"><span class="small muted">No standings update for ${esc(S.team.name)} yet. It's written when the team opens Standings.</span><button class="btn small" data-act="std-write">Write update</button></div></section>` : "";
@@ -1875,6 +1923,246 @@ function viewStandingsSummary(a, sid) {
     <div class="row spread"><span class="small muted">Written by Claude</span>${isAdmin() && !busyNow ? `<button class="btn small" data-act="std-write" data-force="${current ? 1 : ""}">${current ? "Rewrite" : "Update"}</button>` : ""}</div>
   </section>`;
 }
+/* ---------- playoffs (Standings → Playoffs) ---------- */
+// Built from whatever the season's playoff games are: any number of brackets and rounds, single or double
+// elimination, byes. Brackets and seeds come from LeagueApps' notes ("A8 vs A1") or a league admin's entries.
+const poSideTok = s => { const m = String(s || "").trim().match(/^([A-Za-z]{0,3})\s*#?(\d{1,2})$/); return m ? m[1].toUpperCase() + m[2] : null; };
+function playoffsCalc(a) {
+  const pg = a.games.filter(g => g.playoff).sort((x, y) => (x.date + (x.time || "")).localeCompare(y.date + (y.time || "")));
+  const teamB = id => a.byId[id]?.bracket || "";
+  pg.forEach(g => { g.bk = g.bracket || (g.a && g.b && teamB(g.a) === teamB(g.b) ? teamB(g.a) : teamB(g.a) || teamB(g.b)) || ""; });
+  const keys = [...new Set([...pg.map(g => g.bk), ...a.teams.filter(t => t.seed).map(t => t.bracket || "")])].sort((x, y) => (x || "~").localeCompare(y || "~"));
+  const today = todayISO();
+  const brackets = keys.map(k => {
+    const games = pg.filter(g => g.bk === k);
+    const losersSide = g => g.side === "elim" || /loser|consol/i.test(g.round || "");
+    const order = [];
+    games.forEach(g => { const r = (losersSide(g) ? "L:" : "") + (g.round || "Playoffs"); if (!order.includes(r)) order.push(r); });
+    const rounds = order.map(r => ({ key: r, name: r.replace(/^L:/, ""), losers: r.startsWith("L:"), games: games.filter(g => ((losersSide(g) ? "L:" : "") + (g.round || "Playoffs")) === r) }));
+    const main = rounds.filter(r => !r.losers), lastMain = main[main.length - 1];
+    const teamIds = [...new Set([...a.teams.filter(t => t.seed && (t.bracket || "") === k).map(t => t.id), ...games.flatMap(g => [g.a, g.b]).filter(Boolean)])];
+    const res = (g, id) => !g.final ? "" : g.a === id ? g.ares : g.ares === "W" ? "L" : g.ares === "L" ? "W" : "T";
+    // the bracket's final: its last round has one game, it's been played, and it's named a final (or nothing is left to play)
+    const finalG = lastMain && lastMain.games.length === 1 && lastMain.games[0].final && main.length > 1 &&
+      ((/final|champ/i.test(lastMain.name) && !/semi|quarter/i.test(lastMain.name)) || games.every(g => g.final || g.cancelled)) ? lastMain.games[0] : null;
+    const champ = finalG ? (finalG.ares === "W" ? finalG.a : finalG.ares === "L" ? finalG.b : null) : null;
+    const maxL = a.format === "single" ? 1 : a.format === "double" ? 2 : 0;
+    const teams = teamIds.map(id => {
+      const mine = games.filter(g => g.a === id || g.b === id), played = mine.filter(g => g.final);
+      const losses = played.filter(g => res(g, id) === "L"), lastLoss = losses[losses.length - 1];
+      const later = lastLoss ? mine.filter(g => !g.final && !g.cancelled && (g.date + (g.time || "")) > (lastLoss.date + (lastLoss.time || ""))) : [];
+      const first = mine[0], firstIdx = first ? order.indexOf((losersSide(first) ? "L:" : "") + (first.round || "Playoffs")) : -1;
+      const nextG = mine.find(g => !g.final && !g.cancelled);
+      let status;
+      if (champ === id) status = "Champion";
+      else if (finalG && (finalG.a === id || finalG.b === id)) status = "Runner-up";
+      else if (lastLoss && (maxL ? losses.length >= maxL : !later.length)) status = `${maxL ? "Out" : "Lost"} in ${lastLoss.round || "the playoffs"}`;
+      else if (nextG) status = "Still alive";
+      else if (!mine.length) status = "No playoff games";
+      else status = "Still alive";
+      const t = a.byId[id] || {};
+      return { id, name: t.name || "?", seed: t.seed && (t.bracket || "") === k ? t.seed : null, status, bye: firstIdx > 0 && !rounds[firstIdx]?.losers ? order[firstIdx].replace(/^L:/, "") : null,
+        wins: played.filter(g => res(g, id) === "W").length, losses: losses.length, next: nextG };
+    }).sort((x, y) => (x.seed || 99) - (y.seed || 99) || x.name.localeCompare(y.name));
+    return { key: k, name: a.bracketNames[k] || (k ? `Bracket ${k}` : keys.length > 1 ? "Other playoff games" : "Playoffs"), rounds, teams, champ, done: !!finalG, games };
+  });
+  return { brackets, games: pg, started: pg.some(g => g.final || g.date <= today) };
+}
+// a team's playoff run, for Claude
+function playoffFor(teamId) {
+  const a = standingsAll(); if (!a?.po?.games.length) return null;
+  const b = a.po.brackets.find(x => x.teams.some(t => t.id === teamId)); if (!b) return null;
+  const me = b.teams.find(t => t.id === teamId), seedOf = id => { const t = b.teams.find(x => x.id === id); return t?.seed ? (b.key || "") + t.seed : undefined; };
+  const name = id => a.byId[id]?.name || "TBD";
+  const mine = b.games.filter(g => g.a === teamId || g.b === teamId);
+  return {
+    bracket: b.name, ...(me.seed ? { seed: (b.key || "") + me.seed } : {}), format: a.format || "not set", status: me.status, ...(me.bye ? { byeTo: me.bye } : {}),
+    teamsInBracket: b.teams.length, champion: b.champ ? (b.champ === teamId ? "us" : name(b.champ)) : undefined,
+    results: mine.filter(g => g.final).map(g => { const us = g.a === teamId, opp = us ? g.b : g.a, w = us ? g.aw : g.al, l = us ? g.al : g.aw;
+      return { round: g.round || "Playoffs", opponent: name(opp), opponentSeed: seedOf(opp), score: `${w}–${l}`, result: w > l ? "win" : l > w ? "loss" : "tie" }; }),
+    next: (() => { const g = me.next; if (!g) return undefined; const opp = g.a === teamId ? g.b : g.a;
+      return { round: g.round || "Playoffs", date: g.date, time: g.time ? fmtTime(g.time) : undefined, opponent: opp ? name(opp) : poPlaceholder(g, teamId) || "TBD", opponentSeed: opp ? seedOf(opp) : undefined }; })(),
+  };
+}
+// "Winner of C6/C3" for a side LeagueApps hasn't filled yet
+function poPlaceholder(g, knownTeam) {
+  const parts = String(g.note || "").split(/\s+vs\.?\s+/i);
+  if (parts.length !== 2) return "";
+  const knownTok = poSideTok(parts[1]) && knownTeam ? 1 : poSideTok(parts[0]) ? 0 : -1;
+  const other = parts[knownTok === 1 ? 0 : 1] || "";
+  return poSideTok(other) ? "" : other.replace(/\s*winner$/i, "").trim() ? `Winner of ${other.replace(/\s*winner$/i, "").trim()}` : "";
+}
+function viewPlayoffs(a) {
+  const po = a.po, me = S.teamId;
+  if (!po.games.length) return `<div class="panel"><p class="muted" style="margin:0">No playoff games yet this season.</p></div>`;
+  const fmtG = g => [g.date ? fmtDay(g.date).slice(0, 2).join(" ") : "", g.time ? fmtTime(g.time) : "", g.table || ""].filter(Boolean).join(" · ");
+  const side = (b, g, id, isA) => {
+    const t = b.teams.find(x => x.id === id), won = g.final && (isA ? g.ares === "W" : g.ares === "L"), sc = g.final ? (isA ? g.aw : g.al) : "";
+    const label = id ? esc(a.byId[id]?.name || "?") : `<span class="muted">${esc(poPlaceholder(g, isA ? g.b : g.a) || "TBD")}</span>`;
+    return `<div class="po-side ${won ? "won" : g.final ? "lost" : ""} ${id && id === me ? "me" : ""}"><span class="po-seed">${t?.seed ? esc((b.key || "") + t.seed) : ""}</span><span class="po-name">${label}</span><b class="po-sc">${sc}</b></div>`;
+  };
+  const statusTone = s => /Champion/.test(s) ? "champ" : /Runner|Out|Lost/.test(s) ? "out" : "alive";
+  return po.brackets.map(b => `<section class="panel po-bracket">
+    <div class="row spread"><h3>${esc(b.name)}</h3>${a.format ? `<span class="small muted">${a.format === "double" ? "Double" : "Single"} elimination</span>` : ""}</div>
+    ${b.champ ? `<div class="po-champ">🏆 ${esc(a.byId[b.champ]?.name || "")}</div>` : ""}
+    ${b.rounds.map(r => `<div class="po-round"><div class="eyebrow">${r.losers ? "Losers bracket · " : ""}${esc(r.name)}</div>
+      ${r.games.map(g => { const aFirst = (b.teams.find(t => t.id === g.a)?.seed || 99) <= (b.teams.find(t => t.id === g.b)?.seed || 99);
+        const [x, y] = aFirst ? [[g.a, true], [g.b, false]] : [[g.b, false], [g.a, true]];
+        return `<div class="po-game ${g.a === me || g.b === me ? "mine" : ""}">${side(b, g, x[0], x[1])}${side(b, g, y[0], y[1])}<div class="small muted">${g.cancelled ? "Cancelled" : g.final ? "Final" : esc(fmtG(g))}</div></div>`; }).join("")}
+    </div>`).join("")}
+    <details class="po-teams"><summary class="small"><b>Seeds and status</b></summary>
+      ${b.teams.map(t => `<div class="po-trow ${t.id === me ? "me" : ""}"><span class="po-seed">${t.seed ? esc((b.key || "") + t.seed) : "—"}</span><span>${esc(t.name)}${t.bye ? ` <span class="small muted">· bye to ${esc(t.bye)}</span>` : ""}</span><span class="po-st ${statusTone(t.status)}">${esc(t.status)}</span></div>`).join("")}
+    </details>
+  </section>`).join("") + `<p class="small muted">${a.format ? "" : "Playoff format isn't set for this season, so a team that lost shows “Lost in …” until it's clear whether it plays again. "}League admins can set the format, name brackets and correct seeds on the League tab.</p>`;
+}
+// League tab: playoff settings for the selected season
+function viewPlayoffSettings(d) {
+  const sid = S.mgr.seasonId, sz = d.seasons.find(x => x.id === sid);
+  if (!sz || !("po_format" in sz)) return "";
+  const rows = d.st.filter(x => x.season_id === sid), teams = rows.map(r => ({ ...r, name: d.teams.find(t => t.id === r.team_id)?.name || "?" })).sort((x, y) => (x.po_bracket || "~").localeCompare(y.po_bracket || "~") || (x.po_seed || 99) - (y.po_seed || 99) || x.name.localeCompare(y.name));
+  const keys = [...new Set([...rows.map(r => r.po_bracket).filter(Boolean), ...Object.keys(sz.bracket_names || {})])].sort();
+  return `<section class="panel">
+    <h3>Playoffs · ${esc(sz.name)}</h3>
+    <p class="small muted" style="margin:0">Optional. LeagueApps fills in brackets and seeds when it lists them; anything you enter here wins, and if LeagueApps later disagrees you'll see it under “Needs a decision”.</p>
+    <label class="f">Format<select data-field="po-format" class="w"><option value="" ${!sz.po_format ? "selected" : ""}>Not set (work it out from the games)</option><option value="single" ${sz.po_format === "single" ? "selected" : ""}>Single elimination</option><option value="double" ${sz.po_format === "double" ? "selected" : ""}>Double elimination</option></select></label>
+    ${keys.length ? `<div class="f"><span>Bracket names</span>${keys.map(k => `<label class="po-name-f"><span class="po-seed">${esc(k)}</span><input type="text" maxlength="40" placeholder="Bracket ${esc(k)}" value="${esc(sz.bracket_names?.[k] || "")}" data-field="po-bname" data-k="${esc(k)}"></label>`).join("")}</div>` : ""}
+    <details ${S.ui.poSeeds ? "open" : ""}><summary class="small"><b>Brackets and seeds</b> <span class="muted">${rows.filter(r => r.po_seed).length} of ${rows.length} seeded</span></summary>
+      <div class="po-seed-grid"><span class="small muted">Team</span><span class="small muted">Bracket</span><span class="small muted">Seed</span>
+      ${teams.map(t => `<span class="po-tn">${esc(t.name)}${t.po_src === "admin" ? ` <span class="tag" title="Entered by an admin">set</span>` : ""}</span>
+        <input type="text" maxlength="20" value="${esc(t.po_bracket || "")}" placeholder="A" data-field="po-seed" data-id="${t.team_id}" data-part="b" aria-label="Bracket for ${esc(t.name)}">
+        <input type="number" min="1" max="99" inputmode="numeric" value="${t.po_seed || ""}" placeholder="—" data-field="po-seed" data-id="${t.team_id}" data-part="s" aria-label="Seed for ${esc(t.name)}">`).join("")}
+      </div><p class="small muted" style="margin:0">Clear a seed to remove the team's bracket and seed.</p></details>
+  </section>`;
+}
+
+/* ---------- LeagueApps difference alerts (league admins: whole league; team admins: their own team) ---------- */
+async function loadAlerts() {
+  const teamAdmin = S.role === "team";
+  if (!S.teamId || !(isLeagueRole() || teamAdmin)) { S.alerts = null; return; }
+  let q = sb.from("import_flags").select("id,match_id,team_id,kind,app_value,la_value,status").eq("status", "open");
+  q = isLeagueRole() && S.league?.id ? q.eq("league_id", S.league.id) : q.eq("team_id", S.teamId);
+  const { data, error } = await q;
+  S.alerts = error ? null : { list: data || [], team: (data || []).filter(f => f.team_id === S.teamId) };
+  render();
+}
+const flagText = f => ({ moved: "a different date, time or opponent", score: "a different score", cancelled: "this match as cancelled", seed: "a different playoff seed" })[f.kind] || "something different";
+function canResolveFlags() { return isLeagueRole() || (S.role === "team" && !!S.league?.team_admins_resolve); }
+function viewAlertBanner() {
+  const al = S.alerts; if (!al) return "";
+  if (isLeagueRole() && al.list.length) return `<div class="alert-banner"><span><b>${al.list.length}</b> LeagueApps difference${al.list.length === 1 ? " needs" : "s need"} a decision</span><button class="btn small" data-act="tab" data-v="league">Review</button></div>`;
+  if (!isLeagueRole() && al.team.length) return `<div class="alert-banner"><span>LeagueApps shows <b>${al.team.length}</b> difference${al.team.length === 1 ? "" : "s"} for ${esc(S.team.name)}</span><button class="btn small" data-act="tab" data-v="admin">View</button></div>`;
+  return "";
+}
+function flagNote(m) {
+  const f = S.alerts?.team.find(x => x.match_id === m.id); if (!f) return "";
+  return `<div class="flag-note">LeagueApps lists ${esc(laValue(f.kind, f.la_value))} here: app has ${esc(laValue(f.kind, f.app_value))}. ${canResolveFlags() ? "Decide on the " + (isLeagueRole() ? "League" : "Team admin") + " tab." : "A league admin will decide."}</div>`;
+}
+function viewTeamFlags() {
+  const list = S.alerts?.team || []; if (!list.length) return "";
+  const can = canResolveFlags();
+  return `<section class="panel"><h3>LeagueApps differences <span class="muted small">${list.length}</span></h3>
+    <p class="small muted" style="margin:0">LeagueApps disagrees with the app on these. ${can ? "Update takes LeagueApps' version; Ignore keeps yours." : "A league admin decides which is right; your league hasn't turned on resolving for team admins."}</p>
+    ${list.map(f => { const m = S.matches[f.match_id]; return `<div class="lrow"><div style="min-width:0"><span class="tag">${{ moved: "Moved", score: "Different score", cancelled: "Cancelled in LeagueApps", seed: "Playoff seed" }[f.kind]}</span>
+      ${m ? `<div class="small muted">${esc(m.date ? fmtDay(m.date).slice(0, 2).join(" ") : "")}${m.opponent ? " vs " + esc(m.opponent) : ""}</div>` : ""}
+      <div class="small">App: <b>${esc(laValue(f.kind, f.app_value))}</b> · LeagueApps: <b>${esc(laValue(f.kind, f.la_value))}</b></div></div>
+      ${can ? `<div class="row"><button class="btn small primary" data-act="la-flag" data-id="${f.id}" data-v="update">Update</button><button class="btn small" data-act="la-flag" data-id="${f.id}" data-v="ignore">Ignore</button></div>` : ""}</div>`; }).join("")}
+  </section>`;
+}
+
+/* ---------- coin flip ---------- */
+// Always on the Matches page. A fair 50/50 from the phone's secure random generator; nothing is saved
+// except a count for site stats. Heads: an 8-ball. Tails: a crest of crossed cues and chalk.
+const COIN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.2" fill="currentColor"/><text x="12" y="14.6" text-anchor="middle" font-size="6.5" font-weight="800" fill="var(--surface,#fff)" font-family="system-ui">8</text></svg>`;
+function coinCue(x1, y1, x2, y2) {   // butt (x1,y1) → tip (x2,y2): tapered stick with wrap, ferrule and tip
+  const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
+  const at = (t, w) => [x1 + ux * L * t + nx * w, y1 + uy * L * t + ny * w], pts = (t1, w1, t2, w2) => [at(t1, w1), at(t2, w2), at(t2, -w2), at(t1, -w1)].map(p => p.map(v => v.toFixed(1)).join(",")).join(" ");
+  return `<polygon points="${pts(0, 5.2, .36, 4.2)}" fill="#3a1f14"/><polygon points="${pts(.08, 5, .3, 4.4)}" fill="#7a1f2b"/><polygon points="${pts(.36, 4.2, .93, 2.3)}" fill="#e7c98f"/>
+    <polygon points="${pts(.93, 2.3, .97, 2.1)}" fill="#f4f1ea"/><polygon points="${pts(.97, 2.1, 1, 2)}" fill="#2f6fb5"/>`;
+}
+function coinChalk(cx, cy, s) {   // small isometric chalk cube (blue top, maroon sides)
+  const h = s * .58;
+  return `<g transform="translate(${cx} ${cy})"><polygon points="0,${-s} ${s},${-s + h} 0,${-s + 2 * h} ${-s},${-s + h}" fill="#3d8fd6"/><polygon points="${-s},${-s + h} 0,${-s + 2 * h} 0,${s} ${-s},${s - h}" fill="#8c2a3c"/><polygon points="${s},${-s + h} 0,${-s + 2 * h} 0,${s} ${s},${s - h}" fill="#6b1d2c"/><ellipse cx="0" cy="${-s + h}" rx="${s * .42}" ry="${s * .24}" fill="#2a6fae"/></g>`;
+}
+const COIN_RIM = id => `<defs><radialGradient id="rim${id}" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#fff6d8"/><stop offset=".45" stop-color="#d8b65a"/><stop offset="1" stop-color="#8a6a1e"/></radialGradient><radialGradient id="ball${id}" cx="35%" cy="30%" r="75%"><stop offset="0" stop-color="#4a4a4a"/><stop offset=".5" stop-color="#111"/><stop offset="1" stop-color="#000"/></radialGradient></defs>
+  <circle cx="100" cy="100" r="98" fill="url(#rim${id})"/><circle cx="100" cy="100" r="86" fill="none" stroke="#8a6a1e" stroke-width="2" stroke-dasharray="2 3"/>`;
+const COIN_HEADS = `<svg viewBox="0 0 200 200">${COIN_RIM("h")}<circle cx="100" cy="100" r="78" fill="#1b4d3e"/>
+  <circle cx="100" cy="102" r="58" fill="url(#ballh)"/><circle cx="100" cy="100" r="25" fill="#f8f6ef"/><text x="100" y="114" text-anchor="middle" font-size="38" font-weight="800" fill="#111" font-family="Georgia,serif">8</text>
+  <ellipse cx="78" cy="70" rx="15" ry="8" fill="#fff" opacity=".28" transform="rotate(-30 78 70)"/></svg>`;
+const COIN_TAILS = `<svg viewBox="0 0 200 200">${COIN_RIM("t")}<circle cx="100" cy="100" r="78" fill="#1b4d3e"/>
+  <path d="M100 34 L150 48 Q152 112 100 166 Q48 112 50 48 Z" fill="#7a1f2b" stroke="#d8b65a" stroke-width="4"/><path d="M100 44 L141 55 Q142 108 100 154 Q58 108 59 55 Z" fill="none" stroke="#d8b65a" stroke-width="1.2" opacity=".7"/>
+  ${coinCue(58, 156, 136, 50)}${coinCue(142, 156, 64, 50)}${coinChalk(100, 44, 11)}${coinChalk(100, 156, 11)}</svg>`;
+let coinAudio = null;
+const coinMuted = () => { try { return localStorage.getItem("ss-coin-mute") === "1"; } catch (e) { return false; } };
+function coinSound(kind) {
+  if (coinMuted()) return;
+  try {
+    coinAudio ||= new (window.AudioContext || window.webkitAudioContext)();
+    const ac = coinAudio, t = ac.currentTime; if (ac.state === "suspended") ac.resume();
+    if (kind === "whoosh") {   // filtered noise sweeping up then down while it spins
+      const len = 1.05, buf = ac.createBuffer(1, Math.floor(ac.sampleRate * len), ac.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const src = ac.createBufferSource(), bp = ac.createBiquadFilter(), g = ac.createGain();
+      src.buffer = buf; bp.type = "bandpass"; bp.Q.value = 1.4;
+      bp.frequency.setValueAtTime(500, t); bp.frequency.exponentialRampToValueAtTime(2600, t + .45); bp.frequency.exponentialRampToValueAtTime(700, t + len);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.22, t + .15); g.gain.linearRampToValueAtTime(.06, t + .8); g.gain.linearRampToValueAtTime(0, t + len);
+      src.connect(bp).connect(g).connect(ac.destination); src.start(t); src.stop(t + len);
+    } else {   // landing: a metallic clink and a soft thud
+      [[2637, .22, .5], [3951, .12, .35], [5274, .06, .25], [1318, .08, .2]].forEach(([f, v, dur]) => {
+        const o = ac.createOscillator(), g = ac.createGain(); o.type = "sine"; o.frequency.value = f;
+        g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur);
+      });
+      const o = ac.createOscillator(), g = ac.createGain(); o.type = "triangle"; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(60, t + .12);
+      g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.0001, t + .15); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .16);
+    }
+  } catch (e) { /* no sound available */ }
+}
+const coin = { rot: 0, busy: false, hist: [] };
+function coinLayer() {
+  let el = document.getElementById("coin-layer");
+  if (!el) { el = document.createElement("div"); el.id = "coin-layer"; el.className = "coin-layer"; document.body.appendChild(el); }
+  return el;
+}
+function renderCoin(result) {
+  const el = coinLayer(), muted = coinMuted();
+  el.innerHTML = `<div class="coin-panel" role="dialog" aria-modal="true" aria-label="Coin flip">
+    <div class="row spread"><h3 style="margin:0">Coin flip</h3><div class="row"><button class="btn small ghost" data-coin="mute" aria-pressed="${muted}" title="${muted ? "Sound off" : "Sound on"}">${muted ? "🔇" : "🔊"}</button><button class="btn small" data-coin="close" aria-label="Close">✕</button></div></div>
+    <div class="coin-stage"><div class="coin-toss"><div class="coin" style="transform:rotateX(${coin.rot}deg)"><div class="coin-face">${COIN_HEADS}</div><div class="coin-face back">${COIN_TAILS}</div></div></div></div>
+    <div class="coin-result" aria-live="polite">${result ? `<b>${result}</b>` : `<span class="muted" style="font:500 14px var(--f-body)">Heads: 8-ball · Tails: crest</span>`}</div>
+    <button class="btn primary w coin-go" data-coin="flip" ${coin.busy ? "disabled" : ""}>${coin.hist.length ? "Flip again" : "Flip"}</button>
+    ${coin.hist.length ? `<div class="coin-hist"><span class="small muted">This sitting:</span>${coin.hist.slice(-8).map(h => `<i class="ch ${h[0]}">${h[0]}</i>`).join("")}</div>` : ""}
+  </div>`;
+  el.hidden = false;
+}
+function coinFlip() {
+  if (coin.busy) return;
+  const r = new Uint32Array(1); crypto.getRandomValues(r);
+  const heads = (r[0] & 1) === 0, el = coinLayer();
+  coin.busy = true;
+  const base = Math.ceil(coin.rot / 360) * 360 + 360 * 6;
+  coin.rot = base + (heads ? 0 : 180);
+  const c = el.querySelector(".coin"), toss = el.querySelector(".coin-toss"), btn = el.querySelector(".coin-go"), res = el.querySelector(".coin-result");
+  btn.disabled = true; res.innerHTML = `<span class="muted">…</span>`;
+  toss.classList.remove("go"); void toss.offsetWidth; toss.classList.add("go");
+  c.style.transform = `rotateX(${coin.rot}deg)`;
+  coinSound("whoosh");
+  logEvent("coin_flip", S.teamId || null, { r: heads ? "h" : "t" });
+  setTimeout(() => {
+    coinSound("clink");
+    try { navigator.vibrate?.([25, 35, 60]); } catch (e) {}
+    coin.busy = false; coin.hist.push(heads ? "Heads" : "Tails");
+    renderCoin(heads ? "Heads" : "Tails");
+  }, 1150);
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-coin]"), layer = document.getElementById("coin-layer");
+  if (!b) { if (layer && !layer.hidden && e.target === layer) layer.hidden = true; return; }
+  const a = b.dataset.coin;
+  if (a === "flip") coinFlip();
+  else if (a === "close") layer.hidden = true;
+  else if (a === "mute") { try { localStorage.setItem("ss-coin-mute", coinMuted() ? "0" : "1"); } catch (x) {} renderCoin(coin.hist[coin.hist.length - 1]); }
+});
+document.addEventListener("keydown", e => { const l = document.getElementById("coin-layer"); if (e.key === "Escape" && l && !l.hidden) l.hidden = true; });
+
 function viewTable(sid) {
   const st = S.stand || {};
   if (st.sid !== sid || !st.at || Date.now() - st.at > 60000) loadStandings(sid);
@@ -1895,10 +2183,18 @@ function viewTable(sid) {
     ${a.conflicts.map(c => { const [p, q] = c.sides, nm = id => esc(a.byId[id]?.name || "Team"); return `<div class="lrow"><div style="min-width:0"><b>${nm(p.team)} vs ${nm(q.team)}</b><div class="small muted">${esc(fmtDay(c.date).slice(0, 2).join(" "))}</div>
       <div class="small">${nm(p.team)} entered <b>${p.w}–${p.l}</b> · ${nm(q.team)} entered <b>${q.w}–${q.l}</b></div></div>
       <div class="row"><button class="btn small" data-act="std-settle" data-m="${esc(p.match)}" data-o="${esc(q.match)}" data-w="${p.w}" data-l="${p.l}">Use ${nm(p.team)}'s</button><button class="btn small" data-act="std-settle" data-m="${esc(q.match)}" data-o="${esc(p.match)}" data-w="${q.w}" data-l="${q.l}">Use ${nm(q.team)}'s</button></div></div>`; }).join("")}</section>` : "";
-  const played = a.games.some(g => g.final);
+  const played = a.games.some(g => g.final && !g.playoff), hasPo = a.po.games.length > 0;
+  const view = hasPo ? (S.ui.stdView || "po") : "reg";
+  if (view === "po") return `
+  <h2>Standings · ${esc(S.seasons[sid]?.name || "")}</h2>
+  ${viewStandingsSummary(a, sid)}
+  <div class="seg std-seg" role="group" aria-label="Season part"><button data-act="std-view" data-v="reg" aria-pressed="false">Regular season</button><button data-act="std-view" data-v="po" aria-pressed="true">Playoffs</button></div>
+  ${viewPlayoffs(a)}
+  ${conflicts}`;
   return `
   <h2>Standings · ${esc(S.seasons[sid]?.name || "")}</h2>
   ${viewStandingsSummary(a, sid)}
+  ${hasPo ? `<div class="seg std-seg" role="group" aria-label="Season part"><button data-act="std-view" data-v="reg" aria-pressed="true">Regular season</button><button data-act="std-view" data-v="po" aria-pressed="false">Playoffs</button></div>` : ""}
   ${a.divisions.length ? `<div class="seg std-seg" role="group" aria-label="Standings view"><button data-act="std-mode" data-v="div" aria-pressed="${mode === "div"}">Division standings</button><button data-act="std-mode" data-v="full" aria-pressed="${mode === "full"}">Full standings</button></div>` : isLeagueRole() ? `<p class="small muted">Set divisions for this season on the League tab to see division standings.</p>` : ""}
   ${!played ? `<div class="panel"><p class="muted" style="margin:0">No results yet this season. Standings appear after the first locked match.</p></div>` : mode === "div" ? a.divisions.map(d => table(a.now.divs[d], d)).join("") + (a.now.full.some(r => !r.division) ? table(a.now.full.filter(r => !r.division), "No division") : "") : table(a.now.full, "")}
   <p class="small muted">Regular season. Ranked by match win % (a tie counts as half a win), then games won, per OLS rules. ${a.cur ? `▲▼ show movement since the round before ${esc(a.cur.label)}.` : ""} A result counts once it's locked or has an official score.</p>
@@ -1948,6 +2244,7 @@ function viewAdmin() {
   const seasons = seasonList(), cur = curSeasonId();
   return `
   <h2>Team admin</h2>
+  ${viewTeamFlags()}
   <section class="panel">
     <label class="f">Team name<input type="text" id="team-name" class="w" data-field="team-name" placeholder="e.g. Corner Pocket Crew" value="${esc(S.team.name)}"></label>
   </section>
@@ -2263,7 +2560,7 @@ function siteScopePicker(d) {
 }
 const FEATURE_NAMES = { report_view: "Match report opened", report_details: "Report details card (swiped)", report_save: "Report image saved", notes_view: "Game / match notes opened",
   tab_matches: "Matches tab", tab_standings: "Stats tab", tab_admin: "Team admin tab", tab_league: "League tab", tab_rules: "Rules tab", tab_site: "Site tab",
-  install_click: "+ Home Screen tapped", installed: "Installed (Android prompt)", schedule_import: "Schedule imported" };
+  install_click: "+ Home Screen tapped", installed: "Installed (Android prompt)", schedule_import: "Schedule imported", coin_flip: "Coin flips", tab_table: "Standings tab" };
 function viewFeatures(d) {
   const f = d.features; if (!f) return "";
   const n = x => Number(x || 0).toLocaleString(), act = f.active_devices || 0;
@@ -2318,6 +2615,7 @@ const USAGE_COLS = [
   ["report_details", "Report details", "Swiped to the errors & notes card"],
   ["report_saves", "Reports saved", "Report images saved or shared"],
   ["notes_views", "Notes", "Game or match notes opened"],
+  ["coin_flips", "Coin flips", "Coin flips"],
   ["stats_tab", "Stats tab", "Switched to the Stats tab"],
   ["scratches_logged", "Errors logged", "Scratches and fouls entered"],
   ["matches_locked", "Locked", "Matches finalized"],
@@ -2481,6 +2779,7 @@ function laValue(kind, v) {
   if (!v) return "";
   if (kind === "score") return `${v.w}–${v.l}`;
   if (kind === "cancelled") return v.cancelled ? "Cancelled" : "Not cancelled";
+  if (kind === "seed") return v.seed ? `${v.bracket || ""}${v.seed}` : "no seed";
   return [v.date ? fmtDay(v.date).slice(0, 2).join(" ") : "", v.time ? fmtTime(v.time) : "", v.opponent ? "vs " + v.opponent : ""].filter(Boolean).join(" · ");
 }
 function viewLeagueApps(d, lid) {
@@ -2493,7 +2792,7 @@ function viewLeagueApps(d, lid) {
   const tname = id => d.teams.find(t => t.id === id)?.name || "A team";
   const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
   const flags = (la.flags || []).map(f => { const m = la.fm?.[f.match_id] || {}; return `<div class="lrow">
-      <div style="min-width:0"><b>${esc(tname(f.team_id))}</b> <span class="tag">${{ moved: "Moved", score: "Different score", cancelled: "Cancelled in LeagueApps" }[f.kind]}</span>
+      <div style="min-width:0"><b>${esc(tname(f.team_id))}</b> <span class="tag">${{ moved: "Moved", score: "Different score", cancelled: "Cancelled in LeagueApps", seed: "Playoff seed" }[f.kind]}</span>
         <div class="small muted">${esc(m.date ? fmtDay(m.date).slice(0, 2).join(" ") : "")}${m.opponent ? " vs " + esc(m.opponent) : ""}</div>
         <div class="small">App: <b>${esc(laValue(f.kind, f.app_value))}</b> · LeagueApps: <b>${esc(laValue(f.kind, f.la_value))}</b></div></div>
       <div class="row"><button class="btn small primary" data-act="la-flag" data-id="${f.id}" data-v="update">Update</button><button class="btn small" data-act="la-flag" data-id="${f.id}" data-v="ignore">Ignore</button></div>
@@ -2516,6 +2815,7 @@ function viewLeagueApps(d, lid) {
     <label class="f">LeagueApps schedule link<input type="text" id="la-url" class="w" maxlength="300" placeholder="e.g. outloudphilly.leagueapps.com/leagues/5108707/schedule" value="${esc(lg.la_url || "")}"></label>
     <label class="check"><input type="checkbox" id="la-auto" ${lg.la_auto !== false ? "checked" : ""} ${isCur ? "" : "disabled"}> Update automatically every morning${isCur ? "" : " (current season only)"}</label>
     ${lg.la_auto_note ? `<p class="small muted" style="margin:0">${esc(lg.la_auto_note)}</p>` : isCur ? `<p class="small muted" style="margin:0">Daily updates stop on their own 3 weeks after the season's last game.</p>` : ""}
+    ${"team_admins_resolve" in d.league ? `<label class="check"><input type="checkbox" data-field="la-team-resolve" ${d.league.team_admins_resolve ? "checked" : ""}> Team admins can resolve their own team's LeagueApps differences</label>` : ""}
     <div class="row"><button class="btn w" data-act="la-save">Save link</button>${linked ? `<span class="small muted">League ${esc(lg.la_program)} on ${esc(lg.la_site)}.leagueapps.com${lg.la_last_sync ? ` · last checked ${fmtWhen(lg.la_last_sync)}` : ""}</span>` : ""}</div>
     ${lg.la_last_error ? `<div class="notes"><div class="e">Last refresh: ${esc(lg.la_last_error)}</div></div>` : ""}
     ${linked ? `<div class="row"><button class="btn primary w" data-act="la-refresh" ${la.busy ? "disabled" : ""}>${la.busy === "check" ? "Checking LeagueApps…" : `Refresh ${esc(lg.name)} from LeagueApps`}</button></div>` : ""}
@@ -2552,9 +2852,10 @@ async function laRefresh(apply) {
   await afterLaChange(lid);
 }
 async function afterLaChange(lid) {
-  S.mgr.la = {}; await loadAdminTeams(); S.mgr.data = null; await loadMgr(lid); loadLa(lid);
+  S.mgr.la = {};
+  if (lid) { await loadAdminTeams(); S.mgr.data = null; await loadMgr(lid); loadLa(lid); }
   if (S.teamId) await loadTeam(S.teamId);
-  render();
+  loadAlerts(); render();
 }
 
 function viewLeague() {
@@ -2597,6 +2898,7 @@ function viewLeague() {
     ${"venue" in d.league ? `<label class="f">Venue<input type="text" id="lg-venue-${lid}" class="w" data-field="league-venue" maxlength="200" placeholder="e.g. 254 S. 12th St." value="${esc(d.league.venue || "")}"><span class="small muted">Where matches are played.</span></label>` : ""}
   </section>
   ${viewLeagueApps(d, lid)}
+  ${viewPlayoffSettings(d)}
 
   <section class="panel">
     <h3>Seasons</h3>
@@ -3506,7 +3808,7 @@ function schPlan(imp, teams) {
 
 /* ---------- actions ---------- */
 // what still works on a team that's locked until its default PIN is changed
-const PIN_SAFE = new Set(["std-mode", "tab", "open", "mtoggle", "scr-sort", "back", "report-open", "report-close", "report-save", "notes-view", "close-modal", "sign-out", "pin-first", "team-open"]);
+const PIN_SAFE = new Set(["std-mode", "std-view", "coin-open", "tab", "open", "mtoggle", "scr-sort", "back", "report-open", "report-close", "report-save", "notes-view", "close-modal", "sign-out", "pin-first", "team-open"]);
 function editLineup(fn) { const m = S.matches[S.view.matchId]; if (m?.lineupFinal && !m.locked) { toast("The lineup is final. Tap Edit… in the Lineup section to change it."); render(); return; } editMatch(fn); }
 function editMatch(fn) { const id = S.view.matchId, m = S.matches[id]; if (!m) return; if (m.locked) { toast("This match is locked. Unlock it to make changes."); render(); return; } fn(m); persist("matches", id); render(); }
 function editSeason(id, fn) { const s = S.seasons[id]; if (!s) return; fn(s); persist("seasons", id); render(); }
@@ -3541,6 +3843,8 @@ document.addEventListener("click", e => {
   if (a === "report-page") { const tr = $("#report .rp-track"); if (tr) tr.scrollTo({ left: +b.dataset.v * tr.clientWidth, behavior: "smooth" }); return; }
   if (a === "report-open") { logEvent("report_view", S.teamId, { match: b.dataset.id }); S.ui.reportPage = 0; S.ui.report = b.dataset.id; renderReport(); if (S.canWrite) requestReport(b.dataset.id); return; }
   if (a === "std-mode") { S.ui.stdMode = b.dataset.v; render(); return; }
+  if (a === "std-view") { S.ui.stdView = b.dataset.v; render(); return; }
+  if (a === "coin-open") { renderCoin(); return; }
   if (a === "std-write") { if (!isAdmin()) return; stdTried.clear(); requestStandingsSummary(!!b.dataset.force); return; }
   if (a === "std-settle") {
     if (!isLeagueRole()) return;
@@ -3749,6 +4053,30 @@ document.addEventListener("change", e => {
   if (t.id === "gate-team") { S.gate.teamId = t.value; return; }
   if (t.id === "gate-season") { S.gate.seasonId = t.value; S.gate.teamId = ""; refreshGateTeams().then(render); return; }
   if (t.id === "gate-league") { S.gate.leagueId = t.value; S.gate.teamId = ""; S.gate.seasonId = ""; try { localStorage.setItem("ss-last-league", t.value); } catch (x) {} refreshGateTeams().then(render); return; }
+  if (t.dataset.field === "la-team-resolve") {
+    const lid = S.mgr.leagueId;
+    sb.rpc("set_team_admins_resolve", { p_league: lid, p_allow: t.checked }).then(async ({ error }) => { if (error) return toast(errMsg(error)); toast(t.checked ? "Team admins can now resolve their differences" : "Only league admins resolve differences"); S.mgr.data = null; await loadMgr(lid); });
+    return;
+  }
+  if (t.dataset.field === "po-format") {
+    const sid = S.mgr.seasonId;
+    sb.rpc("set_playoff_format", { p_season: sid, p_format: t.value }).then(async ({ error }) => { if (error) return toast(errMsg(error)); toast("Playoff format saved"); if (S.stand) S.stand.at = 0; S.mgr.data = null; await loadMgr(S.mgr.leagueId); });
+    return;
+  }
+  if (t.dataset.field === "po-bname") {
+    const sid = S.mgr.seasonId;
+    sb.rpc("set_bracket_name", { p_season: sid, p_key: t.dataset.k, p_name: t.value }).then(async ({ error }) => { if (error) return toast(errMsg(error)); toast("Bracket name saved"); if (S.stand) S.stand.at = 0; S.mgr.data = null; await loadMgr(S.mgr.leagueId); });
+    return;
+  }
+  if (t.dataset.field === "po-seed") {
+    const sid = S.mgr.seasonId, id = t.dataset.id, row = t.closest(".po-seed-grid");
+    const bIn = row.querySelector(`[data-id="${id}"][data-part="b"]`), sIn = row.querySelector(`[data-id="${id}"][data-part="s"]`);
+    const seed = sIn.value.trim() ? Number(sIn.value) : null;
+    if (seed != null && !(seed >= 1 && seed <= 99)) return toast("Seed is a number from 1 to 99");
+    S.ui.poSeeds = true;
+    sb.rpc("set_playoff_seed", { p_season: sid, p_team: id, p_bracket: bIn.value.trim(), p_seed: seed }).then(async ({ error }) => { if (error) return toast(errMsg(error)); toast(seed ? "Seed saved" : "Seed cleared"); if (S.stand) S.stand.at = 0; S.mgr.data = null; await loadMgr(S.mgr.leagueId); loadAlerts(); });
+    return;
+  }
   if (t.id === "la-season") { S.mgr.seasonId = t.value; if (S.mgr.la) S.mgr.la.preview = null; render(); return; }
   if (t.dataset.field === "team-division") {
     const sid = S.mgr.seasonId, team = t.dataset.id, v = t.value.trim();
